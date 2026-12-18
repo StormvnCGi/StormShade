@@ -21,7 +21,7 @@ from .qt_compat import QtCore, QtGui, QtWidgets, shiboken
 # ---------------------------------------------------------------------------
 # Update source configuration (edit these or override via update_config.json)
 # ---------------------------------------------------------------------------
-GITHUB_REPO: str = ""  # e.g. "Stormvn/StormShade"
+GITHUB_REPO: str = "StormvnCGi/StormShade"  # e.g. "Stormvn/StormShade"
 MANIFEST_URL: str = ""  # e.g. "https://raw.githubusercontent.com/Stormvn/StormShade/main/version.json"
 GUMROAD_URL: str = "https://gumroad.com/library"
 
