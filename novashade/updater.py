@@ -1,4 +1,4 @@
-"""Online updater for StormShade (GitHub Releases / JSON manifest auto-update + Gumroad fallback)."""
+"""Online updater for StormShade (GitHub Releases / JSON manifest auto-update)."""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from .qt_compat import QtCore, QtGui, QtWidgets, shiboken
 # ---------------------------------------------------------------------------
 GITHUB_REPO: str = "StormvnCGi/StormShade"  # e.g. "Stormvn/StormShade"
 MANIFEST_URL: str = ""  # e.g. "https://raw.githubusercontent.com/Stormvn/StormShade/main/version.json"
-GUMROAD_URL: str = "https://gumroad.com/library"
 
 REQUEST_TIMEOUT_SEC: float = 12.0
 AUTO_CHECK_INTERVAL_SEC: float = 24.0 * 3600.0
@@ -44,7 +43,6 @@ class UpdateInfo:
     changelog: str = ""
     download_url: str = ""
     sha256: str = ""
-    gumroad_url: str = GUMROAD_URL
     release_url: str = ""
     source: str = "unconfigured"
 
@@ -60,7 +58,6 @@ def get_update_config(install_root: str | None = None) -> dict[str, str]:
     cfg = {
         "github_repo": GITHUB_REPO.strip(),
         "manifest_url": MANIFEST_URL.strip(),
-        "gumroad_url": GUMROAD_URL.strip() or "https://gumroad.com/library",
     }
 
     cfg_path = os.path.join(root, "update_config.json")
@@ -69,7 +66,7 @@ def get_update_config(install_root: str | None = None) -> dict[str, str]:
             with open(cfg_path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             if isinstance(data, dict):
-                for key in ("github_repo", "manifest_url", "gumroad_url"):
+                for key in ("github_repo", "manifest_url"):
                     val = str(data.get(key) or "").strip()
                     if val:
                         cfg[key] = val
@@ -79,7 +76,6 @@ def get_update_config(install_root: str | None = None) -> dict[str, str]:
     env_map = {
         "manifest_url": "STORMSHADE_MANIFEST_URL",
         "github_repo": "STORMSHADE_GITHUB_REPO",
-        "gumroad_url": "STORMSHADE_GUMROAD_URL",
     }
     for key, env_name in env_map.items():
         val = os.environ.get(env_name, "").strip()
@@ -92,10 +88,6 @@ def get_update_config(install_root: str | None = None) -> dict[str, str]:
 def is_update_source_configured(install_root: str | None = None) -> bool:
     cfg = get_update_config(install_root)
     return bool(cfg["manifest_url"] or cfg["github_repo"])
-
-
-def get_gumroad_url(install_root: str | None = None) -> str:
-    return get_update_config(install_root)["gumroad_url"]
 
 
 def parse_version(version_str: str) -> tuple[int, ...]:
@@ -170,14 +162,12 @@ def check_for_updates(
     current_version: str,
     manifest_url: str = "",
     github_repo: str = "",
-    gumroad_url: str = "",
     timeout: float = REQUEST_TIMEOUT_SEC,
 ) -> UpdateInfo:
     """Query configured JSON manifest or GitHub Releases API for the latest StormShade release."""
     cfg = get_update_config()
     eff_manifest = manifest_url.strip() or cfg["manifest_url"]
     eff_repo = github_repo.strip() or cfg["github_repo"]
-    eff_gumroad = gumroad_url.strip() or cfg["gumroad_url"]
 
     ua_headers = {"User-Agent": f"StormShade/{current_version}"}
 
@@ -187,7 +177,6 @@ def check_for_updates(
         changelog = str(data.get("changelog") or data.get("notes") or "").strip()
         dl_url = str(data.get("download_url") or "").strip()
         sha256 = str(data.get("sha256") or "").strip().lower()
-        gm_url = str(data.get("gumroad_url") or eff_gumroad).strip()
         rel_url = str(data.get("release_url") or "").strip()
         return UpdateInfo(
             current_version=current_version,
@@ -196,7 +185,6 @@ def check_for_updates(
             changelog=changelog,
             download_url=dl_url,
             sha256=sha256,
-            gumroad_url=gm_url,
             release_url=rel_url,
             source="manifest",
         )
@@ -239,7 +227,6 @@ def check_for_updates(
             changelog=changelog,
             download_url=dl_url,
             sha256=sha256,
-            gumroad_url=eff_gumroad,
             release_url=rel_url,
             source="github",
         )
@@ -251,7 +238,6 @@ def check_for_updates(
         changelog="",
         download_url="",
         sha256="",
-        gumroad_url=eff_gumroad,
         release_url="",
         source="unconfigured",
     )
@@ -343,7 +329,7 @@ def download_and_install_update(
             progress_cb(pct, msg)
 
     if not _is_allowed_url(info.download_url):
-        return False, "Invalid or unsafe download URL. Please download manually from Gumroad."
+        return False, "Invalid or unsafe download URL. Please check the GitHub Releases page."
 
     root = os.path.abspath(install_root or get_install_root())
     writable, write_err = can_write_install_dir(root)
@@ -484,7 +470,7 @@ class InstallUpdateWorker(QtCore.QThread):
 
 
 class UpdateDialog(QtWidgets.QDialog):
-    """StormShade online update dialog with auto-update + Gumroad fallback."""
+    """StormShade online update dialog."""
 
     def __init__(
         self,
@@ -552,10 +538,6 @@ class UpdateDialog(QtWidgets.QDialog):
         self._btn_check.clicked.connect(self.start_check)
         btn_row.addWidget(self._btn_check)
 
-        self._btn_gumroad = QtWidgets.QPushButton("Open Gumroad Page")
-        self._btn_gumroad.clicked.connect(self._open_gumroad)
-        btn_row.addWidget(self._btn_gumroad)
-
         btn_row.addStretch(1)
 
         self._btn_update = QtWidgets.QPushButton("Update Now")
@@ -583,10 +565,6 @@ class UpdateDialog(QtWidgets.QDialog):
     def _on_auto_toggled(self, checked: bool) -> None:
         if self._history is not None and hasattr(self._history, "set_ui_pref"):
             self._history.set_ui_pref("auto_check_updates", bool(checked))
-
-    def _open_gumroad(self) -> None:
-        url = (self._info.gumroad_url if self._info and self._info.gumroad_url else "") or get_gumroad_url()
-        QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
 
     def _set_busy(self, busy: bool, indeterminate: bool = True) -> None:
         self._btn_check.setEnabled(not busy)
@@ -628,8 +606,8 @@ class UpdateDialog(QtWidgets.QDialog):
         self._lbl_status.setText(f"Could not check for updates: {err}")
         self._lbl_status.setStyleSheet(f"color: {theme.ACCENT_RED}; font-size: 12.5px;")
         self._txt_changelog.setPlainText(
-            "Unable to reach the online update server.\n"
-            "You can still click 'Open Gumroad Page' below to check and download manually."
+            "Unable to reach the GitHub Releases update server.\n"
+            "Please check your internet connection and try 'Check Again'."
         )
 
     def _apply_info(self, info: UpdateInfo) -> None:
@@ -637,9 +615,7 @@ class UpdateDialog(QtWidgets.QDialog):
         self._set_busy(False)
 
         if info.source == "unconfigured":
-            self._lbl_status.setText(
-                "Online update source is not configured yet. Use 'Open Gumroad Page' to download manually."
-            )
+            self._lbl_status.setText("Online update source is not configured yet.")
             self._lbl_status.setStyleSheet(f"color: {theme.ACCENT_AMBER}; font-size: 12.5px;")
             self._txt_changelog.setPlainText(
                 "To enable 1-click online updates:\n"
@@ -663,8 +639,8 @@ class UpdateDialog(QtWidgets.QDialog):
                 self._btn_update.setEnabled(True)
             else:
                 self._lbl_status.setText(
-                    f"New version available: v{info.latest_version} (current: v{info.current_version}). "
-                    "Click 'Open Gumroad Page' to download."
+                    f"New version available: v{info.latest_version} (current: v{info.current_version}), "
+                    "but no downloadable ZIP asset was found on GitHub Releases."
                 )
                 self._lbl_status.setStyleSheet(f"color: {theme.ACCENT_BLUE}; font-weight: 600; font-size: 12.5px;")
                 self._btn_update.setEnabled(False)

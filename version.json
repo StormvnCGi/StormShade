@@ -1,7 +1,6 @@
 {
   "version": "1.02",
-  "changelog": "- Crisp 1:1 native hinted node text at every zoom level\n- Fixed sticky wire + MMB pan node jump bug\n- Added online Check for Updates in Help menu (GitHub Releases / version.json + Gumroad fallback)",
+  "changelog": "- Crisp 1:1 native hinted node text at every zoom level\n- Fixed sticky wire + MMB pan node jump bug\n- Added online Check for Updates in Help menu (GitHub Releases)",
   "download_url": "",
-  "sha256": "",
-  "gumroad_url": "https://gumroad.com/library"
+  "sha256": ""
 }

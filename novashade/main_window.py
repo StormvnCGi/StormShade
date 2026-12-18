@@ -592,7 +592,6 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         m_help.addSeparator()
         self._act_check_updates = m_help.addAction("Check for Updates...")
         self._act_check_updates.triggered.connect(self._menu_check_updates)
-        m_help.addAction("Open Gumroad Page...").triggered.connect(self._menu_open_gumroad)
         m_help.addSeparator()
         m_help.addAction("About StormShade...").triggered.connect(self._menu_show_about)
 
@@ -923,14 +922,6 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
             f"Lightweight high-FPS shading editor for Autodesk Maya.<br>"
             f"Active Renderer: <b>{renderer}</b>",
         )
-
-    def _menu_open_gumroad(self) -> None:
-        url = (
-            self._pending_update_info.gumroad_url
-            if self._pending_update_info and self._pending_update_info.gumroad_url
-            else updater.get_gumroad_url()
-        )
-        QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
 
     def _menu_check_updates(self) -> None:
         if self._update_dialog is not None and shiboken.isValid(self._update_dialog):
