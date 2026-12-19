@@ -1,6 +1,6 @@
 {
-  "version": "1.03",
-  "changelog": "- Multi-select in Material Browser sidebar (Ctrl/Shift+Click) with independent Graph Editor\n- Double-click a material in sidebar to open directly in a new tab\n- Added Graph In+Out button for full bi-directional traversal (RedshiftSprite, MaterialBlender, ShadingEngine, etc.)\n- Added Remove Sel button to remove selected nodes from graph without deleting in Maya\n- 1-click Blend Selected Materials (auto-creates RedshiftMaterialBlender / aiMixShader / VRayBlendMtl)\n- Drag & drop an unconnected node onto a wire to splice it inline\n- Added missing texture warning badge + Relink Texture / Reveal in Explorer menu\n- Added Arnold aiImage thumbnail preview, VRayBumpMtl quick-map, and renderer-aware context menu\n- Automatic overlap protection when graphing multiple materials together",
+  "version": "1.04",
+  "changelog": "- Fixed intermittent selection marquee flickering when dragging inside the graph\n- Fixed Ctrl+RMB knife-cut (and Alt+RMB zoom) accidentally opening the context menu\n- Added collapsible Cinema 4D-style Material Groups/Folders in the Scene Materials sidebar (saved per Maya scene)\n- Added user-adjustable Options -> Property Zoom Threshold to keep node properties visible when zoomed out",
   "download_url": "",
   "sha256": ""
 }

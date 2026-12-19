@@ -119,6 +119,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         scene.wire_routing_mode = "lanes" if self._act_toggle_lanes.isChecked() else "curved"
         scene.hide_place2d = not self._act_toggle_p2d.isChecked()
         scene.default_display_mode = self._current_toolbar_display_mode()
+        scene.property_lod_threshold = float(self.history.get_ui_pref("property_lod_threshold", 0.65) or 0.65)
 
         view = GraphView(scene, self.graph_tabs)
         view._custom_tab_title = has_custom  # type: ignore[attr-defined]
@@ -594,6 +595,35 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         act_o_p2d = QAction("Show place2dTexture Nodes", m_opt)
         self._bind_toggle_pair(act_o_p2d, self._act_toggle_p2d)
         m_opt.addAction(act_o_p2d)
+
+        m_lod = m_opt.addMenu("Property Zoom Threshold")
+        QActionGroup = QtGui.QActionGroup if hasattr(QtGui, "QActionGroup") else QtWidgets.QActionGroup
+        self._lod_group = QActionGroup(self)
+        self._lod_group.setExclusive(True)
+        self._lod_actions: dict[float, QAction] = {}
+        cur_lod = float(self.history.get_ui_pref("property_lod_threshold", 0.65) or 0.65)
+        for val, lbl in (
+            (0.15, "Always Show (0.15×)"),
+            (0.30, "0.30×"),
+            (0.45, "0.45×"),
+            (0.65, "0.65× (Default)"),
+            (0.85, "0.85×"),
+        ):
+            act = QAction(lbl, m_lod)
+            act.setCheckable(True)
+            act.setChecked(abs(cur_lod - val) < 0.01)
+            act.triggered.connect(lambda _=False, t=val: self._set_property_lod_threshold(t))
+            self._lod_group.addAction(act)
+            self._lod_actions[val] = act
+            m_lod.addAction(act)
+        m_lod.addSeparator()
+        self._act_lod_custom = QAction("Custom...", m_lod)
+        self._act_lod_custom.setCheckable(True)
+        self._act_lod_custom.setChecked(all(abs(cur_lod - k) >= 0.01 for k in self._lod_actions))
+        self._act_lod_custom.triggered.connect(self._prompt_custom_property_lod_threshold)
+        self._lod_group.addAction(self._act_lod_custom)
+        m_lod.addAction(self._act_lod_custom)
+
         m_opt.addSeparator()
         m_opt.addAction("Clear Texture Thumbnail Cache").triggered.connect(self._menu_clear_tex_cache)
         m_opt.addAction("Clear Tab Search History").triggered.connect(self._menu_clear_history)
@@ -1444,16 +1474,56 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         self.inspector_panel.inspect_node("", force=True)
         self._on_current_tab_changed(0)
 
+    def _set_property_lod_threshold(self, threshold: float) -> None:
+        val = max(0.10, min(1.50, round(float(threshold), 2)))
+        self.history.set_ui_pref("property_lod_threshold", val)
+        for view in self.iter_graph_views():
+            scene = view.scene()
+            if isinstance(scene, GraphScene):
+                scene.set_property_lod_threshold(val)
+        self._sync_lod_threshold_actions(val)
+        self.set_status(f"Property Zoom Threshold set to {val:.2f}×")
+
+    def _sync_lod_threshold_actions(self, threshold: float) -> None:
+        if not hasattr(self, "_lod_actions"):
+            return
+        matched = False
+        for k, act in self._lod_actions.items():
+            is_match = abs(threshold - k) < 0.01
+            act.setChecked(is_match)
+            if is_match:
+                matched = True
+        if hasattr(self, "_act_lod_custom"):
+            self._act_lod_custom.setChecked(not matched)
+
+    def _prompt_custom_property_lod_threshold(self) -> None:
+        cur = float(self.history.get_ui_pref("property_lod_threshold", 0.65) or 0.65)
+        val, ok = QtWidgets.QInputDialog.getDouble(
+            self,
+            "Property Zoom Threshold",
+            "Keep node properties visible down to zoom level (0.10 – 1.50):",
+            cur,
+            0.10,
+            1.50,
+            2,
+        )
+        if ok:
+            self._set_property_lod_threshold(val)
+        else:
+            self._sync_lod_threshold_actions(cur)
+
     def _on_maya_scene_synced(self) -> None:
         reason = self._pending_reason
         self._pending_reason = ""
         if reason == "scene_new":
             self._reset_tabs_to_clean_state()
+            self.material_panel.reload_groups()
             self.material_panel.refresh()
             self.set_status("New scene — reset graph tabs")
         elif reason == "scene_open":
             self._reset_tabs_to_clean_state()
             restored = self._restore_session_state()
+            self.material_panel.reload_groups()
             self.material_panel.refresh()
             self.set_status("Restored scene session" if restored else "Scene opened")
         else:

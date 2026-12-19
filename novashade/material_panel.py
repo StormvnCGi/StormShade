@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+import uuid
 
 from .qt_compat import (
     NodeMmbDragSession,
@@ -14,6 +15,48 @@ from .qt_compat import (
 )
 from . import maya_bridge, theme
 from .node_catalog import NodeCatalog
+
+
+_GROUP_ROLE = QtCore.Qt.UserRole + 1
+_UNGROUPED_ID = "__ungrouped__"
+
+
+class _GroupHeaderWidget(QtWidgets.QWidget):
+    """Collapsible Cinema 4D-style folder/group header row."""
+
+    def __init__(self, name: str, count: int, collapsed: bool, is_ungrouped: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
+        bg = "#2E2E2E" if is_ungrouped else "#363D47"
+        border = "#3E3E3E" if is_ungrouped else "#4A5568"
+        txt_color = theme.TEXT_MUTED if is_ungrouped else "#E6EDF5"
+        self.setStyleSheet(
+            f"background-color: {bg}; border-top: 1px solid {border}; border-bottom: 1px solid {border};"
+        )
+
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(6)
+
+        arrow = QtWidgets.QLabel("▸" if collapsed else "▾")
+        arrow.setFixedWidth(12)
+        arrow.setStyleSheet(f"color: {txt_color}; font-size: 11px; border: none; background: transparent;")
+        layout.addWidget(arrow)
+
+        name_lbl = QtWidgets.QLabel(name)
+        font_style = "italic" if is_ungrouped else "normal"
+        name_lbl.setStyleSheet(
+            f"color: {txt_color}; font-size: 11.5px; font-weight: 700; font-style: {font_style}; "
+            "border: none; background: transparent;"
+        )
+        layout.addWidget(name_lbl, 1)
+
+        cnt_lbl = QtWidgets.QLabel(str(count))
+        cnt_lbl.setStyleSheet(
+            "color: #D8DEE9; background-color: #4C566A; border-radius: 7px; border: none; "
+            "padding: 0px 6px; font-size: 10px; font-weight: 600;"
+        )
+        layout.addWidget(cnt_lbl)
 
 
 class _MaterialRowWidget(QtWidgets.QWidget):
@@ -218,6 +261,8 @@ class MaterialPanel(QtWidgets.QWidget):
         self._materials: list[dict[str, Any]] = []
         self._active_category: str = "materials"
         self._tab_buttons: dict[str, QtWidgets.QToolButton] = {}
+        self._groups_data: list[dict[str, Any]] = []
+        self._ungrouped_collapsed: bool = False
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -293,6 +338,7 @@ class MaterialPanel(QtWidgets.QWidget):
         self._list.itemDoubleClicked.connect(self._on_item_double_clicked)
         layout.addWidget(self._list, 1)
 
+        self.reload_groups()
         self.refresh()
 
     def active_category(self) -> str:
@@ -337,6 +383,156 @@ class MaterialPanel(QtWidgets.QWidget):
         val = item.data(QtCore.Qt.UserRole)
         return str(val) if val else None
 
+    def reload_groups(self) -> None:
+        raw = maya_bridge.load_material_groups()
+        groups = raw.get("groups") if isinstance(raw, dict) else None
+        cleaned: list[dict[str, Any]] = []
+        if isinstance(groups, list):
+            for g in groups:
+                if not isinstance(g, dict):
+                    continue
+                name = str(g.get("name") or "").strip()
+                if not name:
+                    continue
+                gid = str(g.get("id") or uuid.uuid4().hex[:8])
+                items = [str(x) for x in (g.get("items") or []) if x]
+                cleaned.append(
+                    {
+                        "id": gid,
+                        "name": name,
+                        "collapsed": bool(g.get("collapsed", False)),
+                        "items": list(dict.fromkeys(items)),
+                    }
+                )
+        self._groups_data = cleaned
+        self._ungrouped_collapsed = bool(raw.get("ungrouped_collapsed", False)) if isinstance(raw, dict) else False
+        if self._materials:
+            self._render_list()
+
+    def _save_groups(self) -> None:
+        maya_bridge.save_material_groups(
+            {
+                "groups": self._groups_data,
+                "ungrouped_collapsed": bool(self._ungrouped_collapsed),
+            }
+        )
+
+    def _find_group(self, gid: str) -> dict[str, Any] | None:
+        for g in self._groups_data:
+            if g.get("id") == gid:
+                return g
+        return None
+
+    def _group_member_names(self, gid: str) -> list[str]:
+        g = self._find_group(gid)
+        if g is None:
+            return []
+        existing = {m["name"] for m in self._materials}
+        return [n for n in g.get("items", []) if n in existing]
+
+    def _create_group(self, move_names: list[str] | None = None) -> None:
+        name, ok = QtWidgets.QInputDialog.getText(
+            self, "New Material Group", "Group name:", QtWidgets.QLineEdit.Normal, ""
+        )
+        gname = name.strip() if ok else ""
+        if not gname:
+            return
+        gid = uuid.uuid4().hex[:8]
+        initial = list(dict.fromkeys(n for n in (move_names or []) if n))
+        if initial:
+            to_move = set(initial)
+            for g in self._groups_data:
+                g["items"] = [x for x in g.get("items", []) if x not in to_move]
+        self._groups_data.append(
+            {
+                "id": gid,
+                "name": gname,
+                "collapsed": False,
+                "items": initial,
+            }
+        )
+        self._save_groups()
+        self._render_list()
+        if initial:
+            self.status_message.emit(f"Created group '{gname}' and moved {len(initial)} material(s)")
+        else:
+            self.status_message.emit(f"Created group '{gname}'")
+
+    def _rename_group(self, gid: str) -> None:
+        g = self._find_group(gid)
+        if g is None:
+            return
+        new_name, ok = QtWidgets.QInputDialog.getText(
+            self, "Rename Group", "New group name:", QtWidgets.QLineEdit.Normal, g["name"]
+        )
+        if ok and new_name.strip() and new_name.strip() != g["name"]:
+            g["name"] = new_name.strip()
+            self._save_groups()
+            self._render_list()
+            self.status_message.emit(f"Renamed group to '{g['name']}'")
+
+    def _delete_group(self, gid: str) -> None:
+        g = self._find_group(gid)
+        if g is None:
+            return
+        gname = g["name"]
+        self._groups_data = [x for x in self._groups_data if x.get("id") != gid]
+        self._save_groups()
+        self._render_list()
+        self.status_message.emit(f"Deleted group '{gname}' (materials kept)")
+
+    def _move_materials_to_group(self, mat_names: list[str], gid: str | None) -> None:
+        names = list(dict.fromkeys(n for n in mat_names if n))
+        if not names:
+            return
+        name_set = set(names)
+        for g in self._groups_data:
+            g["items"] = [x for x in g.get("items", []) if x not in name_set]
+        if gid is None:
+            self._save_groups()
+            self._render_list()
+            self.status_message.emit(f"Removed {len(names)} material(s) from group")
+            return
+        target = self._find_group(gid)
+        if target is None:
+            return
+        target["items"].extend(names)
+        target["collapsed"] = False
+        self._save_groups()
+        self._render_list()
+        self.status_message.emit(f"Moved {len(names)} material(s) to '{target['name']}'")
+
+    def _set_all_groups_collapsed(self, collapsed: bool) -> None:
+        for g in self._groups_data:
+            g["collapsed"] = collapsed
+        self._ungrouped_collapsed = collapsed
+        self._save_groups()
+        self._render_list()
+
+    def _add_group_header_row(self, gid: str, name: str, count: int, collapsed: bool, is_ungrouped: bool = False) -> None:
+        item = QtWidgets.QListWidgetItem()
+        item.setFlags(QtCore.Qt.ItemIsEnabled)
+        item.setData(_GROUP_ROLE, ("group", gid))
+        item.setSizeHint(QtCore.QSize(0, 26))
+        self._list.addItem(item)
+        self._list.setItemWidget(item, _GroupHeaderWidget(name, count, collapsed, is_ungrouped=is_ungrouped))
+
+    def _add_material_row(self, mat: dict[str, Any], prev_sel: set[str], indent: bool = False) -> None:
+        entry = self._catalog.get_entry(mat["node_type"])
+        label = entry.label if entry else mat["node_type"]
+        item = QtWidgets.QListWidgetItem()
+        item.setData(QtCore.Qt.UserRole, mat["name"])
+        item.setSizeHint(QtCore.QSize(0, 44))
+        self._list.addItem(item)
+        row_widget = _MaterialRowWidget(mat, label)
+        if indent:
+            lay = row_widget.layout()
+            if lay is not None:
+                lay.setContentsMargins(16, 4, 6, 4)
+        self._list.setItemWidget(item, row_widget)
+        if mat["name"] in prev_sel:
+            item.setSelected(True)
+
     def refresh(self) -> None:
         self._materials = maya_bridge.list_scene_nodes_by_category(
             self._active_category, include_defaults=True
@@ -347,22 +543,55 @@ class MaterialPanel(QtWidgets.QWidget):
         prev_sel = set(self.selected_materials())
         q = self._filter_edit.text().strip().lower()
         self._list.clear()
+
+        matched: list[dict[str, Any]] = []
         for mat in self._materials:
             extra = str(mat.get("subtitle_extra") or "").lower()
             if q and q not in mat["name"].lower() and q not in mat["node_type"].lower() and q not in extra:
                 continue
-            entry = self._catalog.get_entry(mat["node_type"])
-            label = entry.label if entry else mat["node_type"]
-            item = QtWidgets.QListWidgetItem()
-            item.setData(QtCore.Qt.UserRole, mat["name"])
-            item.setSizeHint(QtCore.QSize(0, 44))
-            self._list.addItem(item)
-            self._list.setItemWidget(item, _MaterialRowWidget(mat, label))
-            if mat["name"] in prev_sel:
-                item.setSelected(True)
+            matched.append(mat)
+
+        if self._active_category != "materials" or not self._groups_data:
+            for mat in matched:
+                self._add_material_row(mat, prev_sel, indent=False)
+            return
+
+        matched_by_name = {m["name"]: m for m in matched}
+        grouped_names: set[str] = set()
+        for g in self._groups_data:
+            members = [matched_by_name[n] for n in g.get("items", []) if n in matched_by_name]
+            for n in g.get("items", []):
+                grouped_names.add(n)
+            if q and not members:
+                continue
+            collapsed = bool(g.get("collapsed", False)) and not q
+            self._add_group_header_row(g["id"], g["name"], len(members), collapsed, is_ungrouped=False)
+            if not collapsed:
+                for mat in members:
+                    self._add_material_row(mat, prev_sel, indent=True)
+
+        ungrouped = [m for m in matched if m["name"] not in grouped_names]
+        if ungrouped:
+            collapsed = bool(self._ungrouped_collapsed) and not q
+            self._add_group_header_row(_UNGROUPED_ID, "Ungrouped", len(ungrouped), collapsed, is_ungrouped=True)
+            if not collapsed:
+                for mat in ungrouped:
+                    self._add_material_row(mat, prev_sel, indent=True)
 
     def _on_item_clicked(self, item: QtWidgets.QListWidgetItem) -> None:
         if self._list.consume_suppress_click():
+            return
+        gdata = item.data(_GROUP_ROLE)
+        if isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] == "group":
+            gid = str(gdata[1])
+            if gid == _UNGROUPED_ID:
+                self._ungrouped_collapsed = not self._ungrouped_collapsed
+            else:
+                g = self._find_group(gid)
+                if g is not None:
+                    g["collapsed"] = not bool(g.get("collapsed", False))
+            self._save_groups()
+            self._render_list()
             return
         sel = self.selected_materials()
         if len(sel) > 1:
@@ -381,11 +610,57 @@ class MaterialPanel(QtWidgets.QWidget):
 
     def _open_context_menu(self, pos: QtCore.QPoint) -> None:
         item = self._list.itemAt(pos)
+        gdata = item.data(_GROUP_ROLE) if item else None
         node_name = item.data(QtCore.Qt.UserRole) if item else None
         cat = self._active_category
         sel = self.selected_materials()
 
         menu = QtWidgets.QMenu(self)
+        if cat == "materials" and isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] == "group":
+            gid = str(gdata[1])
+            if gid == _UNGROUPED_ID:
+                act_new = QAction("New Group...", menu)
+                act_new.triggered.connect(lambda: self._create_group())
+                menu.addAction(act_new)
+            else:
+                members = self._group_member_names(gid)
+                if members:
+                    act_graph_g = QAction(f"Graph All in Group ({len(members)})", menu)
+                    act_graph_g.triggered.connect(
+                        lambda _=False, names=list(members): self.materials_graph_requested.emit(names)
+                    )
+                    menu.addAction(act_graph_g)
+                    act_graph_gf = QAction(f"Graph All in Group ({len(members)}, In+Out)", menu)
+                    act_graph_gf.triggered.connect(
+                        lambda _=False, names=list(members): self.materials_graph_full_requested.emit(names)
+                    )
+                    menu.addAction(act_graph_gf)
+                    menu.addSeparator()
+                act_ren_g = QAction("Rename Group...", menu)
+                act_ren_g.triggered.connect(lambda _=False, _gid=gid: self._rename_group(_gid))
+                menu.addAction(act_ren_g)
+                act_new = QAction("New Group...", menu)
+                act_new.triggered.connect(lambda: self._create_group())
+                menu.addAction(act_new)
+                menu.addSeparator()
+                act_del_g = QAction("Delete Group (Keep Materials)", menu)
+                act_del_g.triggered.connect(lambda _=False, _gid=gid: self._delete_group(_gid))
+                menu.addAction(act_del_g)
+            if self._groups_data:
+                menu.addSeparator()
+                act_exp = QAction("Expand All Groups", menu)
+                act_exp.triggered.connect(lambda: self._set_all_groups_collapsed(False))
+                menu.addAction(act_exp)
+                act_col = QAction("Collapse All Groups", menu)
+                act_col.triggered.connect(lambda: self._set_all_groups_collapsed(True))
+                menu.addAction(act_col)
+            gpos = self._list.mapToGlobal(pos)
+            if hasattr(menu, "exec"):
+                menu.exec(gpos)
+            else:
+                menu.exec_(gpos)
+            return
+
         if node_name and len(sel) > 1 and node_name in sel:
             act_graph_sel = QAction(f"Graph Selected ({len(sel)})", menu)
             act_graph_sel.triggered.connect(lambda _=False, names=list(sel): self.materials_graph_requested.emit(names))
@@ -409,6 +684,7 @@ class MaterialPanel(QtWidgets.QWidget):
                     lambda _=False, names=list(sel): self.materials_blend_requested.emit(names)
                 )
                 menu.addAction(act_blend)
+                self._add_group_submenu(menu, list(sel))
 
             act_add_nodes = QAction(f"Add Selected ({len(sel)}) Nodes to Current Graph", menu)
             act_add_nodes.triggered.connect(
@@ -468,6 +744,8 @@ class MaterialPanel(QtWidgets.QWidget):
                 act_sel = QAction("Select Assigned Objects", menu)
                 act_sel.triggered.connect(lambda: self._select_assigned(node_name))
                 menu.addAction(act_sel)
+
+                self._add_group_submenu(menu, [node_name])
 
                 menu.addSeparator()
                 act_dup = QAction("Duplicate Network", menu)
@@ -532,6 +810,19 @@ class MaterialPanel(QtWidgets.QWidget):
 
             menu.addSeparator()
 
+        if cat == "materials" and not node_name:
+            act_new_g = QAction("New Group...", menu)
+            act_new_g.triggered.connect(lambda: self._create_group())
+            menu.addAction(act_new_g)
+            if self._groups_data:
+                act_exp = QAction("Expand All Groups", menu)
+                act_exp.triggered.connect(lambda: self._set_all_groups_collapsed(False))
+                menu.addAction(act_exp)
+                act_col = QAction("Collapse All Groups", menu)
+                act_col.triggered.connect(lambda: self._set_all_groups_collapsed(True))
+                menu.addAction(act_col)
+            menu.addSeparator()
+
         if cat != "lights":
             act_clean = QAction("Delete Unused Materials", menu)
             act_clean.triggered.connect(self._delete_unused)
@@ -579,12 +870,43 @@ class MaterialPanel(QtWidgets.QWidget):
             self.material_append_network_requested.emit(new_mat)
             self.status_message.emit(f"Duplicated {mat_name} -> {new_mat} (added to graph)")
 
+    def _add_group_submenu(self, menu: QtWidgets.QMenu, target_names: list[str]) -> None:
+        m_grp = menu.addMenu("Move to Group")
+        act_new = QAction("Move to New Group...", m_grp)
+        act_new.triggered.connect(lambda _=False, names=list(target_names): self._create_group(names))
+        m_grp.addAction(act_new)
+        if self._groups_data:
+            m_grp.addSeparator()
+            for g in self._groups_data:
+                gid = g["id"]
+                act = QAction(g["name"], m_grp)
+                act.triggered.connect(
+                    lambda _=False, names=list(target_names), _gid=gid: self._move_materials_to_group(names, _gid)
+                )
+                m_grp.addAction(act)
+            target_set = set(target_names)
+            in_any = any(target_set.intersection(g.get("items", [])) for g in self._groups_data)
+            if in_any:
+                m_grp.addSeparator()
+                act_rm = QAction("Remove from Group", m_grp)
+                act_rm.triggered.connect(
+                    lambda _=False, names=list(target_names): self._move_materials_to_group(names, None)
+                )
+                m_grp.addAction(act_rm)
+
     def _rename(self, node_name: str) -> None:
         new_name, ok = QtWidgets.QInputDialog.getText(
             self, "Rename Node", "New name:", QtWidgets.QLineEdit.Normal, node_name
         )
         if ok and new_name.strip() and new_name.strip() != node_name:
             actual = maya_bridge.rename_node(node_name, new_name.strip())
+            changed = False
+            for g in self._groups_data:
+                if node_name in g.get("items", []):
+                    g["items"] = [actual if x == node_name else x for x in g["items"]]
+                    changed = True
+            if changed:
+                self._save_groups()
             self.refresh()
             self.material_graph_requested.emit(actual)
 

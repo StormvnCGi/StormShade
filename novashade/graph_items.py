@@ -1239,7 +1239,7 @@ class NodeItem(QtWidgets.QGraphicsItem):
     def _bake_card_at_lod(self, target_lod: float, dpr: float) -> None:
         br = self._bounding_rect
         dpr = max(1.0, float(dpr))
-        bake_scale = min(4.0, max(0.5, float(target_lod)) * dpr)
+        bake_scale = min(4.0, max(0.15, float(target_lod)) * dpr)
         eff_lod = bake_scale / dpr
         pix_w = max(1, int(math.ceil(br.width() * bake_scale)))
         pix_h = max(1, int(math.ceil(br.height() * bake_scale)))
@@ -1438,9 +1438,10 @@ class NodeItem(QtWidgets.QGraphicsItem):
         dpr = _get_screen_dpr(widget)
         scene = self.scene()
         interactive_zoom = bool(getattr(scene, "_interactive_zooming", False)) if scene is not None else False
+        lod_threshold = float(getattr(scene, "property_lod_threshold", 0.65)) if scene is not None else 0.65
         res = _get_paint_res()
 
-        if lod < 0.65:
+        if lod < lod_threshold:
             if self._lod_pixmap is None or (
                 not interactive_zoom
                 and (abs(lod - self._lod_baked_lod) > 0.002 or abs(dpr - self._lod_baked_dpr) >= 0.01)

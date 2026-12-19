@@ -73,6 +73,7 @@ PLACE2D_REDUNDANT_ATTRS = {
 
 LAYOUT_FILEINFO_KEY = "novashade_layout"
 SESSION_FILEINFO_KEY = "novashade_session"
+MAT_GROUPS_FILEINFO_KEY = "novashade_mat_groups"
 
 
 @contextlib.contextmanager
@@ -1935,6 +1936,16 @@ def save_session(session: dict[str, Any]) -> None:
 def load_session() -> dict[str, Any]:
     """Load persisted StormShade session state from Maya scene fileInfo."""
     return _load_fileinfo_json(SESSION_FILEINFO_KEY) or {}
+
+
+def save_material_groups(data: dict[str, Any]) -> None:
+    """Persist collapsible Material Browser group folders in Maya scene fileInfo."""
+    _save_fileinfo_json(MAT_GROUPS_FILEINFO_KEY, data)
+
+
+def load_material_groups() -> dict[str, Any]:
+    """Load collapsible Material Browser group folders from Maya scene fileInfo."""
+    return _load_fileinfo_json(MAT_GROUPS_FILEINFO_KEY) or {}
 
 
 _MONITOR_SUPPRESS_DEPTH = 0

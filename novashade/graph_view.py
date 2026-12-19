@@ -66,6 +66,7 @@ class GraphScene(QtWidgets.QGraphicsScene):
         self.hide_place2d: bool = False
         self.wire_routing_mode: str = "lanes"
         self.default_display_mode: int = DISPLAY_CONNECTED
+        self.property_lod_threshold: float = 0.65
         self._selected_node_set: set[NodeItem] = set()
         self._selection_deferred: bool = False
         self._inspector_deferred: bool = False
@@ -154,6 +155,16 @@ class GraphScene(QtWidgets.QGraphicsScene):
         for w in self.wires:
             w.routing_mode = mode
         self._assign_wire_lanes()
+
+    def set_property_lod_threshold(self, threshold: float) -> None:
+        val = max(0.15, min(1.0, float(threshold)))
+        if abs(self.property_lod_threshold - val) < 1e-4:
+            return
+        self.property_lod_threshold = val
+        for n in self.nodes.values():
+            n._invalidate_bake()
+        for v in self.views():
+            v.viewport().update()
 
     def _assign_wire_lanes(self) -> None:
         """Assign parallel gutter offsets so wires run cleanly centered in vertical lanes between columns."""
@@ -2675,6 +2686,9 @@ class GraphView(QtWidgets.QGraphicsView):
             return
         active = not rect.isNull()
         self._rubber_banding = active
+        self.setViewportUpdateMode(
+            QtWidgets.QGraphicsView.FullViewportUpdate if active else QtWidgets.QGraphicsView.SmartViewportUpdate
+        )
         self._scene.set_selection_deferred(active)
 
     def drawBackground(self, painter: QtGui.QPainter, rect: QtCore.QRectF) -> None:
@@ -2966,6 +2980,7 @@ class GraphView(QtWidgets.QGraphicsView):
         # Zoom: Alt + Right
         if event.button() == QtCore.Qt.RightButton and (mods & QtCore.Qt.AltModifier):
             self._zooming = True
+            self._suppress_context_menu = True
             self._scene._interactive_zooming = True
             self._zoom_settle_timer.stop()
             self._last_mouse_pos = pos
@@ -2976,6 +2991,7 @@ class GraphView(QtWidgets.QGraphicsView):
         # Knife cut: Ctrl + Right
         if event.button() == QtCore.Qt.RightButton and (mods & QtCore.Qt.ControlModifier):
             self._cutting = True
+            self._suppress_context_menu = True
             self._cut_start = self.mapToScene(pos)
             self._cut_line = CutLineItem(self._cut_start)
             self._scene.addItem(self._cut_line)
@@ -3138,6 +3154,7 @@ class GraphView(QtWidgets.QGraphicsView):
 
         if self._zooming:
             self._zooming = False
+            self._suppress_context_menu = True
             self._scene._interactive_zooming = False
             self._zoom_settle_timer.stop()
             self.setCursor(QtCore.Qt.ArrowCursor)
@@ -3147,6 +3164,7 @@ class GraphView(QtWidgets.QGraphicsView):
 
         if self._cutting:
             self._cutting = False
+            self._suppress_context_menu = True
             if self._cut_line is not None:
                 self._scene.removeItem(self._cut_line)
                 self._cut_line = None
@@ -3182,6 +3200,7 @@ class GraphView(QtWidgets.QGraphicsView):
                 self._scene.insert_node_on_wire(dragged_node, target_wire)
         if self._rubber_banding:
             self._rubber_banding = False
+            self.setViewportUpdateMode(QtWidgets.QGraphicsView.SmartViewportUpdate)
             self._scene.set_selection_deferred(False)
         self._release_lmb_inspector_defer()
 
@@ -3395,6 +3414,7 @@ class GraphView(QtWidgets.QGraphicsView):
         self.setCursor(QtCore.Qt.ArrowCursor)
         if self._rubber_banding:
             self._rubber_banding = False
+            self.setViewportUpdateMode(QtWidgets.QGraphicsView.SmartViewportUpdate)
             self._scene.set_selection_deferred(False)
         self._release_lmb_inspector_defer()
         super().focusOutEvent(event)
