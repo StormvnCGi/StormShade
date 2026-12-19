@@ -1,19 +1,69 @@
 # StormShade — Modern Shader Graph for Maya (Redshift Edition)
 
-A lightweight, fast, standalone Hypershade replacement written in PySide6/PySide2 + Maya Python API 2.0 (`OpenMaya`), created by **Stormvn** to eliminate Hypershade lag and modernize node creation with **Redshift** as the default workflow.
+A lightweight, high-FPS, standalone Hypershade replacement for **Autodesk Maya 2022–2026** (`PySide6` / `PySide2` + `OpenMaya 2.0`), built by **Stormvn** with **Redshift** as the default workflow — zero external dependencies, zero AEtemplate lag, and **1-click online auto-updates**.
 
-## Key Features
-- **Zero Hypershade / AEtemplate Lag:** Pure Qt `QGraphicsView` graph (`DeviceCoordinateCache`) + native Qt Quick Inspector + direct disk thumbnail preview on `file` nodes.
-- **Open & Accessible Nodes (Smart Ports):** Automatically exposes the most-used inputs/outputs on Redshift & Maya nodes (`base_color`, `metalness`, `refl_roughness`, `bump_input`, etc.), plus a **`+` button** on every node header to toggle any Maya attribute on demand.
-- **Inline Controls:** Clickable color swatches directly on unconnected color ports, numeric badges on floats, and double-click node headers to rename.
-- **`Tab` Quick Search + History:** Press `Tab` anywhere in the graph to search with CamelCase/acronym fuzzy matching (`rsm` → `RedshiftStandardMaterial`, `rsb` → `RedshiftBumpMap`, `rscc` → `RedshiftColorCorrection`), showing **Recently Used** nodes (saved to Maya `prefs/novashade_history.json`) and pinned **★ Favorites** immediately when opened.
-- **Smart Auto-Channel Wiring:** Dragging a color output (e.g. `outColor`) onto a scalar input (e.g. `refl_roughness`) automatically adapts to `.outColorR`. Dragging a wire onto empty space opens context-aware `Tab` search and auto-connects the new node.
-- **Fast Graph Tools:** `Ctrl + Right-Drag` knife wire cutter, `L` auto-layout, `F` frame, `Shift + B` backdrop grouping, and persistent scene layout via Maya `fileInfo`.
+> **Version:** `v1.02` · **Compatibility:** Maya 2022–2026 (Windows) · **Renderers:** Redshift (default), Arnold, V-Ray, OpenPBR, StandardSurface, Lambert/Blinn/Phong · **Guide:** [Tiếng Việt / English INSTALL_GUIDE.md](INSTALL_GUIDE.md)
 
-## Launch in Maya Script Editor (Python)
+<img width="2214" height="1093" alt="StormShade Full Interface" src="https://github.com/user-attachments/assets/f76760ba-7ec7-458a-9dd1-d5c60ccbbbb5" />
+
+---
+
+## Key Features (v1.02)
+
+### Crisp 1:1 Node Rendering & Ultra-Smooth Viewport
+- **Exact-LOD Native Hinted Text:** Nodes bake dynamically at your exact zoom & screen DPR with `PreferFullHinting` and integer pixel-snapped blitting — razor-sharp titles, subtitles, port labels, and texture previews at every zoom level (`0.15×` – `2.50×`).
+- **Sub-Millisecond Pan & Drag:** `< 1 ms/frame` cached viewport rendering with interactive zoom settling (`110 ms`) and deferred Inspector updates so clicking and dragging nodes never stutters.
+- **Zero OpenGL Conflicts:** Pure Qt raster `QGraphicsView` — fully safe alongside Viewport 2.0 and Redshift IPR.
+
+<p align="center">
+  <img src="docs/stormshade_nodes.png" alt="StormShade Crisp 1:1 Redshift Nodes" width="760" />
+</p>
+
+### Houdini-Style Node Display Modes (`1 / 2 / 3`)
+- **`1` — Compact:** Header bar only (`46 px`) with consolidated side In/Out dots for massive networks.
+- **`2` — Connected Only *(Default)*:** Shows only connected or `+`-pinned ports (plus live `file` thumbnails & `ramp` gradients). Shrinks a `RedshiftStandardMaterial` from `659 px` down to `131 px` (~80% cleaner at `100%` zoom).
+- **`3` — Full Ports:** Expands all common ports with inline color swatches and numeric badges.
+
+### Fast Shader Authoring Workflow
+- **Sticky Click-to-Wire & Magnetic Snap:** Click any port socket once — the wire follows your cursor and snaps magnetically to compatible ports (color-to-scalar opens an `R/G/B/A` channel picker). Pan smoothly with **MMB** even mid-wire without moving nodes; click empty space / `Esc` / `RMB` to cancel.
+- **Expandable Channels & Hidden Ports:** Click `[+]` / `[-]` next to color/vector/UV ports to expand `R/G/B` or `U/V`. Click the header **`Other`** edge dots to browse and wire any hidden Maya attribute, or click **`+`** on the header to pin/unpin ports.
+- **`Tab` Quick Search + History & ★ Favorites:** CamelCase/acronym fuzzy matching (`rsm` → `RedshiftStandardMaterial`, `rsb` → `RedshiftBumpMap`, `rscc` → `RedshiftColorCorrection`), persistent history (`prefs/novashade_history.json`), and automatic wiring when pressed mid-connection.
+- **5-Tab Scene Browser (`Mat | Tex | Util | SG | Light`):** LMB/MMB drag nodes straight into the graph (`Shift + Drop` brings the full upstream network).
+- **Maya AE-Matched Quick Inspector:** Native Qt Curve & Ramp editors, MMB drag-and-drop node connections onto attribute rows, right-click menu (`Set/Delete Key`, `Expression`, `Copy/Paste Value`, `Reset to Default`, `Lock/Unlock`), and **`Presets ▾`** (Replace / Blend / Save).
+- **Multi-Tab Graph & Full Session Persistence:** Open multiple shader tabs (`Ctrl+T` / `Ctrl+W`). Tabs, node positions, Backdrops, `1/2/3` display modes, pinned ports, camera zoom/center, and active Inspector node auto-save to Maya scene `fileInfo` without dirtying Maya's Undo queue.
+- **Smart Graph Utilities:** `Ctrl+F` Graph Search, `L` Backdrop-aware Auto Layout, `Shift+B` color-coded Backdrops, `S` Solo/Preview node, `Ctrl+RMB` Knife Cut, `Ctrl+Z` / `Ctrl+Shift+Z` Undo/Redo synced with Maya, and Explorer image drag-and-drop (auto-creates `file` + `place2dTexture` with `sRGB` / `Raw` detection).
+
+### 1-Click Online Auto-Updates
+- Check and install new releases directly inside Maya via **`Help → Check for Updates...`** — powered by GitHub Releases with **`SHA-256` verification**, Zip Slip protection, automatic rollback backup, and live hot-reload (no Maya restart needed).
+
+---
+
+## Installation
+
+> **You can extract StormShade to ANY permanent writable folder** (e.g. `D:\Tools\StormShade` or `C:\MayaTools\StormShade`). You do **not** have to match any fixed path! Just avoid read-only folders like `C:\Program Files` so automatic updates can write cleanly.
+
+### Method 1: Drag & Drop into Maya *(Recommended — Zero Code)*
+1. Download **`StormShade_v1.02.zip`** from **[Releases → Latest](https://github.com/StormvnCGi/StormShade/releases/latest)**.
+2. Extract the `.zip` into any permanent folder you like (for example: `D:\Tools\StormShade`).
+3. Open **Autodesk Maya** and switch to the **Shelf tab** where you want the button.
+4. Drag and drop **`install_to_maya.py`** directly into the **Maya Viewport**.
+5. Maya automatically detects your folder path, adds the **`SHADE`** button to your Shelf, saves your Shelves, and launches **StormShade**.
+
+> **Note:** Do not move or delete the extracted folder after installing. If you ever move it, simply drag and drop `install_to_maya.py` from the new location into Maya's viewport to update the `SHADE` button.
+
+### Method 2: Copy into Maya's `scripts` Folder
+1. Copy the **`novashade`** subfolder into `Documents\maya\scripts\novashade` *(or `Documents\maya\<version>\scripts\novashade`)*.
+2. In Maya's **Script Editor** (**Python** tab), run:
+   ```python
+   import novashade
+   novashade.launch()
+   ```
+
+### Method 3: Launch from Any Custom Folder (Script Editor)
+Run this in Maya's **Script Editor** (**Python** tab), replacing the path with the folder where you extracted StormShade:
 ```python
 import sys
-p = r"D:\AI Tools\Stormvn_Hypershade"
+p = r"C:\path\to\StormShade"  # Replace with your extracted folder
 if p not in sys.path:
     sys.path.insert(0, p)
 
@@ -21,11 +71,40 @@ import novashade
 novashade.launch()
 ```
 
-## Add 1-Click Shelf Button
-Run `install_to_maya.py` inside Maya Script Editor:
-```python
-import sys
-sys.path.insert(0, r"D:\AI Tools\Stormvn_Hypershade")
-import install_to_maya
-install_to_maya.add_shelf_button()
-```
+---
+
+## Automatic Updates
+
+1. Inside StormShade, open **`Help → Check for Updates...`**.
+2. If a newer version is available on GitHub Releases, click **`Update Now`**.
+3. StormShade downloads, verifies `SHA-256`, backs up the current install, updates the files, and hot-reloads right inside Maya.
+
+*(Optional: keep **"Check automatically on startup (once per day)"** checked to get a non-intrusive `Update vX.XX` pill in the bottom-right status bar whenever a new release ships.)*
+
+---
+
+## Essential Shortcuts
+
+| Shortcut / Action | Description |
+| :--- | :--- |
+| **`1` / `2` / `3`** | Switch node display mode (**Compact** / **Connected Only** / **Full**) on selected nodes or whole graph |
+| **`Tab`** | Quick Search + History & Favorites (auto-connects when pressed mid-wire) |
+| **`Ctrl + F`** | Find & jump to any node or Backdrop inside the current graph |
+| **`LMB Click` Port → Port** | Sticky click-to-wire with magnetic snap (`Esc` / `RMB` / click empty space to cancel) |
+| **`MMB Drag` / `Alt + LMB`** | Pan graph (also works smoothly while wiring) |
+| **`Wheel` / `Alt + RMB`** | Zoom graph |
+| **`MMB Drag` Node → Inspector** | Inspect node or drop directly onto an attribute row to connect |
+| **`A` / `F`** | Frame All / Frame Selected |
+| **`L`** | Backdrop-aware Auto Layout |
+| **`S`** | Solo / Preview selected node in Viewport |
+| **`Ctrl + RMB Drag`** | Knife-cut wires |
+| **`Ctrl + Z` / `Ctrl + Shift + Z`** | Undo / Redo synced with Maya |
+| **`Ctrl + C` / `Ctrl + V` / `Ctrl + D`** | Copy / Paste / Duplicate nodes |
+| **`Shift + B`** | Create color-coded Backdrop around selection |
+| **`Ctrl + T` / `Ctrl + W`** | New Tab / Close Tab |
+| **Drag & Drop Image Files** | Auto-create `file` + `place2dTexture` with `sRGB` / `Raw` color space |
+
+---
+
+## Full Bilingual Guide
+See **[INSTALL_GUIDE.md](INSTALL_GUIDE.md)** for complete **Tiếng Việt** and **English** instructions.

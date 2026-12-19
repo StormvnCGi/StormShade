@@ -3,6 +3,7 @@
 
 - **Author / Tác giả:** Stormvn *(with AI assistance)*
 - **Compatibility / Tương thích:** Autodesk Maya 2022 – 2026 (PySide6 / PySide2), không cần cài thêm thư viện ngoài / zero external dependencies.
+- **Version / Phiên bản:** `v1.02`
 - **Renderers / Renderer hỗ trợ:** Ưu tiên mặc định **Redshift** (`RedshiftStandardMaterial`, `RedshiftOpenPBRMaterial`, `RedshiftBumpMap`, v.v.), đồng thời hỗ trợ đầy đủ **Arnold** (`aiStandardSurface`), **V-Ray** (`VRayMtl`), **Maya OpenPBR Surface**, **StandardSurface**, **Lambert / Blinn / Phong**.
 
 ---
@@ -16,12 +17,12 @@
 ### 2. Cách cài đặt (Chọn 1 trong 3 cách)
 
 #### Cách 1: Kéo-thả trực tiếp vào Maya *(Khuyên dùng — Nhanh nhất)*
-1. Giải nén file `.zip` vào một thư mục cố định trên máy (ví dụ: `D:\Tools\Stormvn_Hypershade`).
+1. Tải **`StormShade_v1.02.zip`** từ [GitHub Releases](https://github.com/StormvnCGi/StormShade/releases/latest) và giải nén vào **bất kỳ thư mục cố định có quyền ghi nào trên máy** (ví dụ: `D:\Tools\StormShade` — tránh `C:\Program Files` để tính năng tự cập nhật hoạt động bình thường).
 2. Mở Autodesk Maya và chọn **tab Shelf** bạn muốn đặt nút mở tool (ví dụ: `Custom` hoặc tự tạo tab `Stormvn`).
 3. Kéo-thả file **`install_to_maya.py`** từ Windows Explorer thẳng vào **Viewport của Maya**.
-4. Maya sẽ tự động tạo nút **`SHADE`** trên Shelf, lưu lại cấu hình Shelf và mở cửa sổ **StormShade** ngay lập tức.
+4. Maya sẽ tự động nhận diện đường dẫn, tạo nút **`SHADE`** trên Shelf, lưu lại cấu hình Shelf và mở cửa sổ **StormShade** ngay lập tức.
 
-> **Lưu ý:** Sau khi cài bằng Cách 1, **không xóa hoặc di chuyển** thư mục `Stormvn_Hypershade` sang chỗ khác. Nếu có di chuyển thư mục, chỉ cần kéo-thả lại `install_to_maya.py` từ vị trí mới để cập nhật nút trên Shelf.
+> **Lưu ý:** Sau khi cài bằng Cách 1, **không xóa hoặc di chuyển** thư mục `StormShade` sang chỗ khác. Nếu có di chuyển thư mục, chỉ cần kéo-thả lại `install_to_maya.py` từ vị trí mới để cập nhật nút trên Shelf.
 
 #### Cách 2: Copy vào thư mục `scripts` của Maya
 1. Giải nén và copy thư mục **`novashade`** vào:
@@ -37,7 +38,7 @@
 Mở **Script Editor** (tab **Python**) và chạy (thay đúng đường dẫn nơi bạn giải nén):
 ```python
 import sys
-p = r"D:\Tools\Stormvn_Hypershade"
+p = r"D:\Tools\StormShade"  # Thay bằng đường dẫn thư mục bạn giải nén
 if p not in sys.path:
     sys.path.insert(0, p)
 
@@ -46,6 +47,7 @@ novashade.launch()
 ```
 
 ### 3. Hướng dẫn nhanh & Phím tắt
+- **`1` / `2` / `3`:** Chuyển nhanh 3 chế độ hiển thị node kiểu Houdini (**`1` Compact** chỉ hiện header, **`2` Connected Only** mặc định siêu gọn, **`3` Full** hiện toàn bộ port). Chữ trên node được render sắc nét `1:1` theo đúng mức zoom & DPR màn hình.
 - **Nối dây kiểu Click dính chuột & Tự hút (Magnetic Snap):**
   - **Click chuột trái** vào bất kỳ cổng `Input` hoặc `Output` nào → dây nối dính theo con trỏ chuột (không cần giữ chuột).
   - Di chuyển gần cổng đích có kiểu dữ liệu tương thích → dây tự hút vào và phát sáng. Click chuột trái để nối (nếu nối từ màu sang scalar sẽ tự hiện bảng chọn kênh `R/G/B/A`).
@@ -70,9 +72,10 @@ novashade.launch()
 - **`Ctrl + T / Ctrl + W`:** Mở Tab đồ thị mới / Đóng Tab hiện tại.
 - **Kéo-thả ảnh** từ Explorer vào đồ thị: Tự tạo `file` + `place2dTexture` và gán đúng `Raw` / `sRGB`.
 
-### 4. Cập nhật & Khắc phục sự cố
-- **Cập nhật phiên bản mới:** Ghi đè thư mục mới vào đúng vị trí cũ, rồi trong Maya vào menu **`Options → Reload StormShade`** (hoặc khởi động lại Maya).
-- **Nơi lưu lịch sử Tab Search & Favorites:** `Documents\maya\<phiên_bản>\prefs\novashade_history.json`.
+### 4. Cập nhật trực tuyến & Khắc phục sự cố
+- **Cập nhật tự động 1-Click *(Khuyên dùng)*:** Trong StormShade, vào menu **`Help → Check for Updates...`**. Nếu có bản mới trên GitHub Releases, bấm **`Update Now`** — tool sẽ tự tải, kiểm tra **`SHA-256`**, backup bản cũ, chép đè an toàn và tự hot-reload ngay trong Maya (không cần tắt Maya).
+- **Cập nhật thủ công (dự phòng):** Ghi đè thư mục mới vào đúng vị trí cũ, rồi vào **`Options → Reload StormShade`** (hoặc khởi động lại Maya).
+- **Nơi lưu lịch sử Tab Search, Favorites & tùy chọn UI:** `Documents\maya\<phiên_bản>\prefs\novashade_history.json`.
 
 ---
 
@@ -85,12 +88,12 @@ novashade.launch()
 ### 2. Installation (Choose 1 of 3 methods)
 
 #### Method 1: Drag & Drop into Maya Viewport *(Recommended)*
-1. Extract the `.zip` archive to a permanent folder (e.g., `D:\Tools\Stormvn_Hypershade`).
+1. Download **`StormShade_v1.02.zip`** from [GitHub Releases](https://github.com/StormvnCGi/StormShade/releases/latest) and extract it to **any permanent writable folder** (e.g., `D:\Tools\StormShade` — avoid read-only folders like `C:\Program Files` so automatic updates work cleanly).
 2. Open Autodesk Maya and switch to the **Shelf tab** where you want the launch button.
 3. Drag and drop **`install_to_maya.py`** directly into the **Maya Viewport**.
-4. Maya will automatically create the **`SHADE`** shelf button, save your shelves, and open **StormShade**.
+4. Maya automatically detects the folder path, creates the **`SHADE`** shelf button, saves your shelves, and opens **StormShade**.
 
-> **Note:** After using Method 1, do not move or delete the `Stormvn_Hypershade` folder. If you ever move it, simply drag and drop `install_to_maya.py` into the viewport again from the new path to update the shelf button.
+> **Note:** After using Method 1, do not move or delete the `StormShade` folder. If you ever move it, simply drag and drop `install_to_maya.py` into the viewport again from the new path to update the shelf button.
 
 #### Method 2: Copy to Maya `scripts` Folder
 1. Extract the archive and copy the **`novashade`** subfolder into:
@@ -106,7 +109,7 @@ novashade.launch()
 Run this snippet in Maya's **Script Editor** (**Python** tab), replacing the path with your extracted location:
 ```python
 import sys
-p = r"D:\Tools\Stormvn_Hypershade"
+p = r"D:\Tools\StormShade"  # Replace with your extracted folder
 if p not in sys.path:
     sys.path.insert(0, p)
 
@@ -115,6 +118,7 @@ novashade.launch()
 ```
 
 ### 3. Quick Guide & Shortcuts
+- **`1` / `2` / `3` Display Modes:** Switch nodes between **`1` Compact** (header only), **`2` Connected Only** (default, ultra-clean), and **`3` Full** (all smart ports). Exact-LOD native hinted raster baking keeps text razor-sharp at every zoom level.
 - **Sticky Click-to-Connect & Magnetic Snapping:**
   - **Left-click** any `Input` or `Output` socket to attach a live wire to your cursor (no need to hold the mouse button).
   - Move near any compatible target port to magnetically snap and highlight; left-click to connect (color-to-scalar connections open a channel picker `R/G/B/A`).
@@ -139,6 +143,7 @@ novashade.launch()
 - **`Ctrl + T / Ctrl + W`:** New graph tab / Close current tab.
 - **Drag & Drop Image Files** from Explorer into the canvas: Auto-creates `file` + `place2dTexture` with automatic `Raw` / `sRGB` color space detection.
 
-### 4. Updating & Troubleshooting
-- **Updating:** Replace the files in your folder with the new version, then click **`Options → Reload StormShade`** in Maya (or restart Maya).
-- **History & Favorites storage:** `Documents\maya\<version>\prefs\novashade_history.json`.
+### 4. Online Updates & Troubleshooting
+- **1-Click Online Update *(Recommended)*:** Open **`Help → Check for Updates...`** in StormShade. When a newer release is available on GitHub Releases, click **`Update Now`** to download, verify **`SHA-256`**, back up the current install, apply the update, and hot-reload inside Maya (no restart required).
+- **Manual Update (fallback):** Replace the files in your folder with the new version, then click **`Options → Reload StormShade`** in Maya (or restart Maya).
+- **History, Favorites & UI prefs storage:** `Documents\maya\<version>\prefs\novashade_history.json`.
