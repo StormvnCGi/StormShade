@@ -1,4 +1,6 @@
 # StormShade — Modern Shader Graph for Maya (Redshift Edition)
+<img width="2214" height="1093" alt="image" src="https://github.com/user-attachments/assets/f76760ba-7ec7-458a-9dd1-d5c60ccbbbb5" />
+
 
 A lightweight, fast, standalone Hypershade replacement written in PySide6/PySide2 + Maya Python API 2.0 (`OpenMaya`), created by **Stormvn** to eliminate Hypershade lag and modernize node creation with **Redshift** as the default workflow.
 
