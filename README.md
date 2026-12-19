@@ -1,16 +1,25 @@
 # StormShade — Modern Shader Graph for Maya (Redshift Edition)
-<img width="2214" height="1093" alt="image" src="https://github.com/user-attachments/assets/f76760ba-7ec7-458a-9dd1-d5c60ccbbbb5" />
-
 
 A lightweight, high-FPS, standalone Hypershade replacement for **Autodesk Maya 2022–2026** (`PySide6` / `PySide2` + `OpenMaya 2.0`), built by **Stormvn** with **Redshift** as the default workflow — zero external dependencies, zero AEtemplate lag, and **1-click online auto-updates**.
 
-> **Version:** `v1.02` · **Compatibility:** Maya 2022–2026 (Windows) · **Renderers:** Redshift (default), Arnold, V-Ray, OpenPBR, StandardSurface, Lambert/Blinn/Phong · **Guide:** [Tiếng Việt / English INSTALL_GUIDE.md](INSTALL_GUIDE.md)
+> **Version:** `v1.03` · **Compatibility:** Maya 2022–2026 (Windows) · **Renderers:** Redshift (default), Arnold, V-Ray, OpenPBR, StandardSurface, Lambert/Blinn/Phong · **Guide:** [Tiếng Việt / English INSTALL_GUIDE.md](INSTALL_GUIDE.md)
 
 <img width="2214" height="1093" alt="StormShade Full Interface" src="https://github.com/user-attachments/assets/f76760ba-7ec7-458a-9dd1-d5c60ccbbbb5" />
 
 ---
 
-## Key Features (v1.02)
+## What's New in v1.03
+- **Multi-Select Material Browser & Independent Graph Editor:** Select multiple materials (`Ctrl+Click` / `Shift+Click`) without overwriting your active graph. Single-click selects only; **double-click** opens any material directly in a **new tab**.
+- **`Graph In+Out` Toolbar Button:** Full bi-directional network traversal including intermediate downstream nodes (`RedshiftSprite`, `RedshiftMaterialBlender`, `RedshiftRaySwitch`, `shadingEngine`) with automatic overlap protection and zero leakage through shared `place2dTexture` nodes.
+- **`Remove Sel` Toolbar Button:** Remove selected nodes from the current graph view while keeping them safely inside the Maya scene (`Clear` remains intact).
+- **1-Click `Blend Selected Materials`:** Right-click 2+ selected materials (in sidebar or graph) to automatically create and wire a `RedshiftMaterialBlender` / `aiMixShader` / `VRayBlendMtl`.
+- **Drag-and-Drop Insert Node on Wire:** Drag an unconnected node onto any wire to splice it inline (`src → node → dst`) in a single Maya Undo chunk.
+- **Missing Texture Alerts & Tools:** `file` and `aiImage` nodes highlight missing textures with a red border and **`MISSING TEXTURE`** badge, plus right-click **`Relink Texture...`** and **`Reveal in Explorer`**.
+- **Arnold & V-Ray Parity:** Direct thumbnail preview on Arnold `aiImage`, `VRayBumpMtl` quick-map bump support, renderer-aware empty-canvas context menu, and clean `About StormShade` dialog.
+
+---
+
+## Key Features (v1.03)
 
 ### Crisp 1:1 Node Rendering & Ultra-Smooth Viewport
 - **Exact-LOD Native Hinted Text:** Nodes bake dynamically at your exact zoom & screen DPR with `PreferFullHinting` and integer pixel-snapped blitting — razor-sharp titles, subtitles, port labels, and texture previews at every zoom level (`0.15×` – `2.50×`).
@@ -45,7 +54,7 @@ A lightweight, high-FPS, standalone Hypershade replacement for **Autodesk Maya 2
 > **You can extract StormShade to ANY permanent writable folder** (e.g. `D:\Tools\StormShade` or `C:\MayaTools\StormShade`). You do **not** have to match any fixed path! Just avoid read-only folders like `C:\Program Files` so automatic updates can write cleanly.
 
 ### Method 1: Drag & Drop into Maya *(Recommended — Zero Code)*
-1. Download **`StormShade_v1.02.zip`** from **[Releases → Latest](https://github.com/StormvnCGi/StormShade/releases/latest)**.
+1. Download **`StormShade_v1.03.zip`** (or the latest release) from **[Releases → Latest](https://github.com/StormvnCGi/StormShade/releases/latest)**.
 2. Extract the `.zip` into any permanent folder you like (for example: `D:\Tools\StormShade`).
 3. Open **Autodesk Maya** and switch to the **Shelf tab** where you want the button.
 4. Drag and drop **`install_to_maya.py`** directly into the **Maya Viewport**.

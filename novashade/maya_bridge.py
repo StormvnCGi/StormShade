@@ -449,56 +449,92 @@ def get_network_for_nodes(
     hide_place2d: bool = False,
     include_upstream: bool = True,
     include_downstream: bool = True,
+    full_downstream: bool = False,
 ) -> dict[str, Any]:
     """Traverse upstream and/or downstream shading graph cleanly.
 
     When hide_place2d is True, place2dTexture nodes are omitted unless explicitly seeded.
-    When place2dTexture nodes are shown, Maya's 18 redundant UV links are collapsed into 1 wire.
+    When full_downstream is True and include_downstream is True, run separate directional
+    BFS passes from seed_nodes so intermediate downstream nodes (e.g. RedshiftSprite,
+    RedshiftMaterialBlender, shadingEngine) are included without leaking through shared
+    upstream place2dTexture nodes.
     """
     import maya.cmds as cmds
 
     seed_set = {s for s in seed_nodes if _node_exists(s)}
-    nodes: list[str] = []
-    visited: set[str] = set()
-    queue: list[tuple[str, int]] = []
-
+    valid_seeds: list[str] = []
+    seen_seeds: set[str] = set()
     for seed in seed_nodes:
-        if _node_exists(seed) and not _should_ignore_node(seed) and seed not in visited:
-            visited.add(seed)
-            queue.append((seed, 0))
+        if _node_exists(seed) and not _should_ignore_node(seed) and seed not in seen_seeds:
+            seen_seeds.add(seed)
+            valid_seeds.append(seed)
 
-    while queue:
-        curr, depth = queue.pop(0)
-        nodes.append(curr)
-        if depth >= max_depth:
-            continue
+    if full_downstream and include_downstream:
+        nodes: list[str] = []
+        visited_all: set[str] = set()
+
+        def _directional_bfs(go_upstream: bool) -> None:
+            visited: set[str] = set(valid_seeds)
+            queue: list[tuple[str, int]] = [(s, 0) for s in valid_seeds]
+            while queue:
+                curr, depth = queue.pop(0)
+                if curr not in visited_all:
+                    visited_all.add(curr)
+                    nodes.append(curr)
+                if depth >= max_depth:
+                    continue
+                if go_upstream:
+                    neighbors = cmds.listConnections(curr, source=True, destination=False, plugs=False) or []
+                else:
+                    neighbors = cmds.listConnections(curr, source=False, destination=True, plugs=False) or []
+                for nb in neighbors:
+                    if nb in visited or _should_ignore_node(nb):
+                        continue
+                    if hide_place2d and cmds.nodeType(nb) == "place2dTexture" and nb not in seed_set:
+                        continue
+                    visited.add(nb)
+                    queue.append((nb, depth + 1))
 
         if include_upstream:
-            upstream = cmds.listConnections(curr, source=True, destination=False, plugs=False) or []
-            for up in upstream:
-                if up in visited or _should_ignore_node(up):
-                    continue
-                if hide_place2d and cmds.nodeType(up) == "place2dTexture" and up not in seed_set:
-                    continue
-                visited.add(up)
-                queue.append((up, depth + 1))
+            _directional_bfs(go_upstream=True)
+        _directional_bfs(go_upstream=False)
+    else:
+        nodes = []
+        visited = set(valid_seeds)
+        queue = [(s, 0) for s in valid_seeds]
 
-        if include_downstream:
+        while queue:
+            curr, depth = queue.pop(0)
+            nodes.append(curr)
+            if depth >= max_depth:
+                continue
+
             if include_upstream:
-                if depth == 0:
-                    downstream = cmds.listConnections(curr, source=False, destination=True, type="shadingEngine") or []
-                else:
-                    downstream = []
-            else:
-                downstream = cmds.listConnections(curr, source=False, destination=True, plugs=False) or []
+                upstream = cmds.listConnections(curr, source=True, destination=False, plugs=False) or []
+                for up in upstream:
+                    if up in visited or _should_ignore_node(up):
+                        continue
+                    if hide_place2d and cmds.nodeType(up) == "place2dTexture" and up not in seed_set:
+                        continue
+                    visited.add(up)
+                    queue.append((up, depth + 1))
 
-            for dn in downstream:
-                if dn in visited or _should_ignore_node(dn):
-                    continue
-                if hide_place2d and cmds.nodeType(dn) == "place2dTexture" and dn not in seed_set:
-                    continue
-                visited.add(dn)
-                queue.append((dn, depth + 1))
+            if include_downstream:
+                if include_upstream:
+                    if depth == 0:
+                        downstream = cmds.listConnections(curr, source=False, destination=True, type="shadingEngine") or []
+                    else:
+                        downstream = []
+                else:
+                    downstream = cmds.listConnections(curr, source=False, destination=True, plugs=False) or []
+
+                for dn in downstream:
+                    if dn in visited or _should_ignore_node(dn):
+                        continue
+                    if hide_place2d and cmds.nodeType(dn) == "place2dTexture" and dn not in seed_set:
+                        continue
+                    visited.add(dn)
+                    queue.append((dn, depth + 1))
 
     edges = get_edges_between_nodes(set(nodes))
 
@@ -525,7 +561,7 @@ def get_linked_place2d(node_name: str) -> str | None:
 
 
 def get_file_summary(node_name: str) -> dict[str, Any]:
-    """Return compact metadata (filename, colorSpace, linked UV repeat) for a file node."""
+    """Return compact metadata (filename, colorSpace, missing flag, linked UV repeat) for file/aiImage nodes."""
     import os
     import maya.cmds as cmds
 
@@ -535,22 +571,38 @@ def get_file_summary(node_name: str) -> dict[str, Any]:
         "color_space": "",
         "uv_repeat": None,
         "place2d_node": None,
+        "missing": False,
     }
     if not _node_exists(node_name):
         return info
 
-    try:
-        path = cmds.getAttr(f"{node_name}.fileTextureName") or ""
-        info["path"] = str(path)
-        info["filename"] = os.path.basename(path) if path else ""
-    except Exception:
-        pass
+    raw_path = ""
+    for attr in ("fileTextureName", "filename"):
+        plug = f"{node_name}.{attr}"
+        if cmds.objExists(plug):
+            try:
+                val = cmds.getAttr(plug) or ""
+                if val:
+                    raw_path = str(val)
+                    break
+            except Exception:
+                pass
 
-    try:
-        cs = cmds.getAttr(f"{node_name}.colorSpace") or ""
-        info["color_space"] = str(cs)
-    except Exception:
-        pass
+    if raw_path:
+        info["path"] = raw_path
+        info["filename"] = os.path.basename(raw_path)
+        info["missing"] = not os.path.isfile(raw_path)
+
+    for cs_attr in ("colorSpace", "color_space"):
+        plug = f"{node_name}.{cs_attr}"
+        if cmds.objExists(plug):
+            try:
+                cs = cmds.getAttr(plug) or ""
+                if cs:
+                    info["color_space"] = str(cs)
+                    break
+            except Exception:
+                pass
 
     p2d = get_linked_place2d(node_name)
     if p2d:
@@ -564,6 +616,25 @@ def get_file_summary(node_name: str) -> dict[str, Any]:
         except Exception:
             pass
     return info
+
+
+def set_texture_path(node_name: str, new_path: str) -> bool:
+    """Update texture path on a file or aiImage node inside an undo chunk."""
+    import maya.cmds as cmds
+
+    if not _node_exists(node_name) or not new_path:
+        return False
+    norm_path = new_path.replace("\\", "/")
+    for attr in ("fileTextureName", "filename"):
+        plug = f"{node_name}.{attr}"
+        if cmds.objExists(plug):
+            try:
+                with undo_chunk(f"Relink {node_name}"):
+                    cmds.setAttr(plug, norm_path, type="string")
+                return True
+            except Exception:
+                return False
+    return False
 
 
 def get_color_spaces() -> list[str]:
@@ -703,6 +774,17 @@ def quick_map_texture_to_plug(
                     connect_plugs(bump, "outValue", dst_node, dst_attr)
                 except Exception:
                     connect_plugs(fnode, "outColor", dst_node, dst_attr)
+            elif "vray" in dst_type.lower():
+                try:
+                    bump, _ = create_shading_node("VRayBumpMtl")
+                    created.append(bump)
+                    connect_plugs(fnode, "outColor", bump, "bump_map")
+                    connect_plugs(bump, "outColor", dst_node, dst_attr)
+                except Exception:
+                    bump, _ = create_shading_node("bump2d")
+                    created.append(bump)
+                    connect_plugs(fnode, "outColor", bump, "bumpValue")
+                    connect_plugs(bump, "outNormal", dst_node, dst_attr)
             else:
                 bump, _ = create_shading_node("bump2d")
                 created.append(bump)
@@ -799,6 +881,60 @@ def get_available_material_presets() -> list[tuple[str, str]]:
 
     available.sort(key=priority)
     return available
+
+
+def get_default_material_type() -> tuple[str, str]:
+    """Return (node_type, label) for the active renderer's primary shader."""
+    presets = get_available_material_presets()
+    if presets:
+        return presets[0]
+    return ("lambert", "Lambert")
+
+
+def blend_materials(mat_names: list[str]) -> tuple[str | None, str | None]:
+    """Create a renderer-appropriate material blender and wire mat_names into its layer slots."""
+    import maya.cmds as cmds
+
+    valid = [m for m in dict.fromkeys(mat_names) if _node_exists(m)]
+    if len(valid) < 2:
+        return None, None
+
+    first_type = cmds.nodeType(valid[0]).lower()
+    active = get_active_renderer().lower()
+    installed_shaders = set(cmds.listNodeTypes("shader") or [])
+
+    use_rs = ("redshift" in first_type or "redshift" in active) and "RedshiftMaterialBlender" in installed_shaders
+    use_ai = ("ai" in first_type[:2] or "arnold" in active) and "aiMixShader" in installed_shaders
+    use_vray = ("vray" in first_type or "vray" in active) and "VRayBlendMtl" in installed_shaders
+
+    with undo_chunk("Blend Selected Materials"):
+        if use_rs:
+            blender, sg = create_shading_node("RedshiftMaterialBlender", create_sg=True)
+            slots = ["baseColor"] + [f"layerColor{i}" for i in range(1, 7)]
+            for mat, slot in zip(valid, slots):
+                if cmds.objExists(f"{mat}.outColor") and cmds.objExists(f"{blender}.{slot}"):
+                    connect_plugs(mat, "outColor", blender, slot)
+            return blender, sg
+        if use_ai:
+            blender, sg = create_shading_node("aiMixShader", create_sg=True)
+            slots = ["shader1", "shader2"]
+            for mat, slot in zip(valid, slots):
+                if cmds.objExists(f"{mat}.outColor") and cmds.objExists(f"{blender}.{slot}"):
+                    connect_plugs(mat, "outColor", blender, slot)
+            return blender, sg
+        if use_vray:
+            blender, sg = create_shading_node("VRayBlendMtl", create_sg=True)
+            slots = ["base_material"] + [f"coat_material_{i}" for i in range(9)]
+            for mat, slot in zip(valid, slots):
+                if cmds.objExists(f"{mat}.outColor") and cmds.objExists(f"{blender}.{slot}"):
+                    connect_plugs(mat, "outColor", blender, slot)
+            return blender, sg
+
+        blender, _ = create_shading_node("blendColors", create_sg=False)
+        for mat, slot in zip(valid[:2], ("color1", "color2")):
+            if cmds.objExists(f"{mat}.outColor") and cmds.objExists(f"{blender}.{slot}"):
+                connect_plugs(mat, "outColor", blender, slot)
+        return blender, None
 
 
 def create_material_and_assign(

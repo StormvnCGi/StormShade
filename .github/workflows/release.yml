@@ -1,0 +1,76 @@
+name: Release StormShade
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build StormShade release ZIP and notes
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ZIP_NAME="StormShade_${TAG}.zip"
+          python3 - <<'PY'
+          import json
+          import os
+          import zipfile
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          zip_name = f"StormShade_{tag}.zip"
+          root_files = ("install_to_maya.py", "README.md", "INSTALL_GUIDE.md", "version.json")
+
+          with zipfile.ZipFile(zip_name, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for fname in root_files:
+                  if os.path.isfile(fname):
+                      zf.write(fname, fname)
+              for cur_root, dirs, files in os.walk("novashade"):
+                  dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+                  for fname in sorted(files):
+                      if fname.endswith((".pyc", ".pyo")):
+                          continue
+                      fpath = os.path.join(cur_root, fname)
+                      arcname = fpath.replace("\\", "/")
+                      zf.write(fpath, arcname)
+
+          notes_lines = [f"## StormShade {tag}", ""]
+          if os.path.isfile("version.json"):
+              try:
+                  with open("version.json", "r", encoding="utf-8") as fh:
+                      data = json.load(fh)
+                  changelog = str(data.get("changelog") or "").strip()
+                  if changelog:
+                      notes_lines.extend(["### What's New", changelog, ""])
+              except Exception:
+                  pass
+          notes_lines.extend([
+              "### How to Install / Update",
+              "- **Already on v1.02+?** Open **`Help → Check for Updates...`** inside StormShade and click **`Update Now`**.",
+              f"- **New install:** Download **`{zip_name}`**, extract to any permanent writable folder, and drag-and-drop **`install_to_maya.py`** into the Maya Viewport.",
+          ])
+          with open("release_notes.md", "w", encoding="utf-8") as fh:
+              fh.write("\n".join(notes_lines) + "\n")
+
+          print(f"Built {zip_name} ({os.path.getsize(zip_name)} bytes)")
+          PY
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: StormShade ${{ github.ref_name }}
+          body_path: release_notes.md
+          files: ${{ env.ZIP_NAME }}
+          draft: false
+          prerelease: false
+          make_latest: "true"
+          generate_release_notes: true

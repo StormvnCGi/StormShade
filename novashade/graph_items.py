@@ -26,6 +26,8 @@ DISPLAY_COMPACT = 1    # Header only (Houdini/Nuke compact)
 DISPLAY_CONNECTED = 2  # Default: connected + pinned ports only
 DISPLAY_FULL = 3       # All smart ports + inline value badges
 
+_TEXTURE_PREVIEW_TYPES = ("file", "aiImage")
+
 _PIXMAP_CACHE: dict[str, QtGui.QPixmap] = {}
 _PAINT_RES: dict[str, Any] | None = None
 _CRISP_FONT_CACHE: dict[tuple[int, int], tuple[QtGui.QFont, QtGui.QFontMetrics]] = {}
@@ -127,6 +129,8 @@ def _get_paint_res() -> dict[str, Any]:
         "card_bg_brush": QtGui.QBrush(QtGui.QColor(theme.CARD_BG)),
         "divider_pen": QtGui.QPen(QtGui.QColor("#666666"), 1.0),
         "thumb_border_pen": QtGui.QPen(QtGui.QColor("#646464"), 1.0),
+        "thumb_missing_border_pen": QtGui.QPen(QtGui.QColor("#E86872"), 1.6),
+        "thumb_missing_text_pen": QtGui.QPen(QtGui.QColor("#FF808A")),
         "thumb_bg_brush": QtGui.QBrush(QtGui.QColor("#303030")),
         "header_text_pen": QtGui.QPen(QtGui.QColor(theme.CARD_HEADER_TEXT)),
         "sub_text_pen": QtGui.QPen(QtGui.QColor("#E2E2E2")),
@@ -813,6 +817,7 @@ class NodeItem(QtWidgets.QGraphicsItem):
         )
         self._pixmap: QtGui.QPixmap | None = None
         self._file_meta: dict[str, Any] = {}
+        self._texture_missing: bool = False
         self._ramp_entries: list[dict[str, Any]] = []
         self.is_solo: bool = False
         self._body_height = 36.0
@@ -984,7 +989,7 @@ class NodeItem(QtWidgets.QGraphicsItem):
         self._elided_type = res["sub_fm"].elidedText(self.node_type, QtCore.Qt.ElideRight, int(self._sub_rect.width()))
 
         self._thumb_target_rect = None
-        if not self.collapsed and self.node_type == "file":
+        if not self.collapsed and self.node_type in _TEXTURE_PREVIEW_TYPES:
             box_rect = QtCore.QRectF(9.0, HEADER_HEIGHT + 6.0, NODE_WIDTH - 18.0, THUMB_HEIGHT - 6.0)
             self._thumb_box_rect = box_rect
             if self._pixmap is not None:
@@ -1053,11 +1058,13 @@ class NodeItem(QtWidgets.QGraphicsItem):
     def refresh_thumbnail(self, force_reload: bool = False) -> None:
         self._pixmap = None
         self._file_meta = {}
+        self._texture_missing = False
         self._ramp_entries = []
-        if self.node_type == "file":
+        if self.node_type in _TEXTURE_PREVIEW_TYPES:
             self._file_meta = maya_bridge.get_file_summary(self.node_name)
+            self._texture_missing = bool(self._file_meta.get("missing"))
             path = self._file_meta.get("path", "")
-            if isinstance(path, str) and path:
+            if isinstance(path, str) and path and not self._texture_missing:
                 self._pixmap = _load_texture_thumbnail(path, NODE_WIDTH - 18, THUMB_HEIGHT - 6, force_reload=force_reload)
         elif self.node_type == "ramp":
             self._ramp_entries = maya_bridge.get_ramp_entries(self.node_name)
@@ -1081,7 +1088,7 @@ class NodeItem(QtWidgets.QGraphicsItem):
         y = float(HEADER_HEIGHT) + 5.0
 
         if self.display_mode != DISPLAY_COMPACT:
-            if self.node_type == "file":
+            if self.node_type in _TEXTURE_PREVIEW_TYPES:
                 y += THUMB_HEIGHT + META_ROW_HEIGHT + 6.0
             elif self.node_type == "ramp":
                 y += 26.0
@@ -1293,8 +1300,8 @@ class NodeItem(QtWidgets.QGraphicsItem):
         p.setBrush(res["card_bg_brush"])
         p.drawRoundedRect(self._card_rect, CARD_RADIUS, CARD_RADIUS)
 
-        if not self.collapsed and self.node_type == "file":
-            p.setPen(res["thumb_border_pen"])
+        if not self.collapsed and self.node_type in _TEXTURE_PREVIEW_TYPES:
+            p.setPen(res["thumb_missing_border_pen"] if self._texture_missing else res["thumb_border_pen"])
             p.setBrush(res["thumb_bg_brush"])
             p.drawRoundedRect(self._thumb_box_rect, 4.0, 4.0)
             if self._pixmap is not None and self._thumb_target_rect is not None:
@@ -1501,10 +1508,10 @@ class NodeItem(QtWidgets.QGraphicsItem):
             painter.setPen(res["divider_pen"])
             painter.drawLine(QtCore.QPointF(0.0, HEADER_HEIGHT), QtCore.QPointF(NODE_WIDTH, HEADER_HEIGHT))
 
-        # Clean file preview box (thumbnail pixmap only; text drawn at native 1:1 DPI)
-        if not self.collapsed and self.node_type == "file":
+        # Clean file/aiImage preview box (thumbnail pixmap only; text drawn at native 1:1 DPI)
+        if not self.collapsed and self.node_type in _TEXTURE_PREVIEW_TYPES:
             box_rect = self._thumb_box_rect
-            painter.setPen(res["thumb_border_pen"])
+            painter.setPen(res["thumb_missing_border_pen"] if self._texture_missing else res["thumb_border_pen"])
             painter.setBrush(res["thumb_bg_brush"])
             painter.drawRoundedRect(box_rect, 4.0, 4.0)
             if self._pixmap is not None and self._thumb_target_rect is not None:
@@ -1607,18 +1614,19 @@ class NodeItem(QtWidgets.QGraphicsItem):
         painter.setPen(res["text_primary_pen"] if self._hovered_btn == "add_port" else res["text_secondary_pen"])
         painter.drawText(_map_rect(_ADD_PORT_BTN_RECT), QtCore.Qt.AlignCenter, "+")
 
-        if not self.collapsed and self.node_type == "file":
+        if not self.collapsed and self.node_type in _TEXTURE_PREVIEW_TYPES:
             if self._pixmap is None:
-                no_tex_font, _ = _get_crisp_font(int(round(12.5 * eff_lod)), QtGui.QFont.DemiBold)
+                no_tex_font, _ = _get_crisp_font(int(round(12.5 * eff_lod)), QtGui.QFont.Bold if self._texture_missing else QtGui.QFont.DemiBold)
                 painter.setFont(no_tex_font)
-                painter.setPen(res["text_muted_pen"])
-                painter.drawText(_map_rect(self._thumb_box_rect), QtCore.Qt.AlignCenter, "No Texture")
+                painter.setPen(res["thumb_missing_text_pen"] if self._texture_missing else res["text_muted_pen"])
+                lbl_empty = "MISSING TEXTURE" if self._texture_missing else "No Texture"
+                painter.drawText(_map_rect(self._thumb_box_rect), QtCore.Qt.AlignCenter, lbl_empty)
 
             fname = self._file_meta.get("filename") or "—"
             meta_font, meta_fm = _get_crisp_font(int(round(12.5 * eff_lod)), QtGui.QFont.Normal)
             mr_left = _map_rect(self._meta_left_rect)
             painter.setFont(meta_font)
-            painter.setPen(res["text_secondary_pen"])
+            painter.setPen(res["thumb_missing_text_pen"] if self._texture_missing else res["text_secondary_pen"])
             painter.drawText(
                 mr_left,
                 QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter,

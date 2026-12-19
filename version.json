@@ -1,6 +1,6 @@
 {
-  "version": "1.02",
-  "changelog": "- Crisp 1:1 native hinted node text at every zoom level\n- Fixed sticky wire + MMB pan node jump bug\n- Added online Check for Updates in Help menu (GitHub Releases)",
+  "version": "1.03",
+  "changelog": "- Multi-select in Material Browser sidebar (Ctrl/Shift+Click) with independent Graph Editor\n- Double-click a material in sidebar to open directly in a new tab\n- Added Graph In+Out button for full bi-directional traversal (RedshiftSprite, MaterialBlender, ShadingEngine, etc.)\n- Added Remove Sel button to remove selected nodes from graph without deleting in Maya\n- 1-click Blend Selected Materials (auto-creates RedshiftMaterialBlender / aiMixShader / VRayBlendMtl)\n- Drag & drop an unconnected node onto a wire to splice it inline\n- Added missing texture warning badge + Relink Texture / Reveal in Explorer menu\n- Added Arnold aiImage thumbnail preview, VRayBumpMtl quick-map, and renderer-aware context menu\n- Automatic overlap protection when graphing multiple materials together",
   "download_url": "",
   "sha256": ""
 }

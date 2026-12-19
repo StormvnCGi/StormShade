@@ -47,6 +47,7 @@ class GraphScene(QtWidgets.QGraphicsScene):
     undo_requested = QtCore.Signal()
     redo_requested = QtCore.Signal()
     display_mode_changed = QtCore.Signal(int)
+    blend_requested = QtCore.Signal(list)
 
     def __init__(self, catalog: NodeCatalog, history: NodeHistoryManager, parent=None) -> None:
         super().__init__(parent)
@@ -425,6 +426,20 @@ class GraphScene(QtWidgets.QGraphicsScene):
         if not getattr(self, "_suppress_empty_sel", False):
             self.node_selected.emit("")
 
+    def _has_overlapping_nodes(self) -> bool:
+        rects = [
+            QtCore.QRectF(it.pos().x(), it.pos().y(), NODE_WIDTH, it.total_height())
+            for it in self.nodes.values()
+        ]
+        n = len(rects)
+        for i in range(n):
+            r1 = rects[i]
+            for j in range(i + 1, n):
+                inter = r1.intersected(rects[j])
+                if inter.width() > 24.0 and inter.height() > 24.0:
+                    return True
+        return False
+
     def load_network(
         self,
         seed_nodes: list[str],
@@ -432,6 +447,7 @@ class GraphScene(QtWidgets.QGraphicsScene):
         include_upstream: bool = True,
         include_downstream: bool = True,
         persist_on_clear: bool = True,
+        full_downstream: bool = False,
     ) -> None:
         """Populate the graph from Maya scene connectivity around seed_nodes."""
         if not append:
@@ -448,6 +464,7 @@ class GraphScene(QtWidgets.QGraphicsScene):
             hide_place2d=self.hide_place2d,
             include_upstream=include_upstream,
             include_downstream=include_downstream,
+            full_downstream=full_downstream,
         )
         node_infos = network.get("nodes", [])
         edges = network.get("edges", [])
@@ -502,6 +519,8 @@ class GraphScene(QtWidgets.QGraphicsScene):
 
         if created_new:
             self.auto_layout(only_nodes=[n.node_name for n in created_new] if len(created_new) < len(self.nodes) else None)
+        elif (len(seed_nodes) > 1 or append) and self._has_overlapping_nodes():
+            self.auto_layout()
         self._restore_matching_backdrops(seed_nodes)
         self.status_message.emit(f"Graphed {len(self.nodes)} nodes, {len(self.wires)} connections")
 
@@ -1609,6 +1628,150 @@ class GraphScene(QtWidgets.QGraphicsScene):
 
         self.graph_mutated.emit()
 
+    def remove_selected_from_graph(self) -> int:
+        """Remove selected NodeItems (and their visual wires) from the graph without deleting them in Maya."""
+        sel_nodes = [it for it in self.selectedItems() if isinstance(it, NodeItem)]
+        if not sel_nodes:
+            self.status_message.emit("Select node(s) in the graph to remove from view")
+            return 0
+
+        sel_set = set(sel_nodes)
+        if self._drag_port is not None and self._drag_port.node_item in sel_set:
+            self.cancel_wire_drag(notify=False)
+
+        affected: set[NodeItem] = set()
+        for n in sel_nodes:
+            p = n.pos()
+            self._saved_positions[n.node_name] = (p.x(), p.y())
+            for port in n.all_ports():
+                for w in list(port.wires):
+                    affected.add(w.src_port.node_item)
+                    affected.add(w.dst_port.node_item)
+                    w.detach()
+                    if w in self.wires:
+                        self.wires.remove(w)
+                    self.removeItem(w)
+            self.nodes.pop(n.node_name, None)
+            if n.node_name in self._current_seeds:
+                self._current_seeds = [s for s in self._current_seeds if s != n.node_name]
+            if n.node_name in self._undo_restore_candidates:
+                self._undo_restore_candidates = [c for c in self._undo_restore_candidates if c != n.node_name]
+            self.removeItem(n)
+
+        live_affected = [n for n in affected if n.node_name in self.nodes]
+        if live_affected:
+            self._sync_node_connected_ports(live_affected)
+        self._assign_wire_lanes()
+        self._sync_selection_state(emit_now=True)
+        self.status_message.emit(f"Removed {len(sel_nodes)} node(s) from graph (kept in Maya scene)")
+        return len(sel_nodes)
+
+    def find_wire_under_node(self, node_item: NodeItem) -> WireItem | None:
+        """Return a WireItem intersecting node_item's card center when the node has no wires yet."""
+        if not node_item.in_port_specs or not node_item.out_port_specs:
+            return None
+        if any(bool(p.wires) for p in node_item.all_ports()):
+            return None
+        card_rect = QtCore.QRectF(
+            node_item.pos().x(),
+            node_item.pos().y(),
+            NODE_WIDTH,
+            node_item.total_height(),
+        )
+        for w in self.wires:
+            if w.src_port.node_item is node_item or w.dst_port.node_item is node_item:
+                continue
+            if w.path().intersects(card_rect):
+                return w
+        return None
+
+    def insert_node_on_wire(self, node_item: NodeItem, wire: WireItem) -> bool:
+        """Splice an unconnected node_item inline onto wire (src -> node -> dst)."""
+        src_port = wire.src_port
+        dst_port = wire.dst_port
+        src_raw = wire.src_raw_attr
+        dst_raw = wire.dst_raw_attr
+        if src_port.node_item is node_item or dst_port.node_item is node_item:
+            return False
+
+        in_spec = next(
+            (p for p in node_item.in_port_specs if p.data_type == src_port.data_type),
+            node_item.in_port_specs[0] if node_item.in_port_specs else None,
+        )
+        out_spec = next(
+            (p for p in node_item.out_port_specs if p.data_type == dst_port.data_type),
+            node_item.out_port_specs[0] if node_item.out_port_specs else None,
+        )
+        if in_spec is None or out_spec is None:
+            return False
+
+        in_port = self._ensure_port_exposed(node_item, in_spec.name, "in")
+        out_port = self._ensure_port_exposed(node_item, out_spec.name, "out")
+        if in_port is None or out_port is None:
+            return False
+
+        with maya_bridge.suppress_scene_monitor(), maya_bridge.undo_chunk(f"Insert {node_item.node_name}"):
+            maya_bridge.disconnect_plug(
+                src_port.node_item.node_name,
+                src_raw,
+                dst_port.node_item.node_name,
+                dst_raw,
+            )
+            ok1, _ = maya_bridge.connect_plugs(
+                src_port.node_item.node_name,
+                src_raw,
+                node_item.node_name,
+                in_port.name,
+            )
+            ok2, _ = maya_bridge.connect_plugs(
+                node_item.node_name,
+                out_port.name,
+                dst_port.node_item.node_name,
+                dst_raw,
+            )
+            if not (ok1 and ok2):
+                # Restore original wire if splice failed
+                maya_bridge.connect_plugs(
+                    src_port.node_item.node_name,
+                    src_raw,
+                    dst_port.node_item.node_name,
+                    dst_raw,
+                )
+                return False
+
+            wire.detach()
+            if wire in self.wires:
+                self.wires.remove(wire)
+            self.removeItem(wire)
+
+            w1 = WireItem(
+                src_port,
+                in_port,
+                src_raw_attr=src_raw,
+                dst_raw_attr=in_port.name,
+                routing_mode=self.wire_routing_mode,
+            )
+            w2 = WireItem(
+                out_port,
+                dst_port,
+                src_raw_attr=out_port.name,
+                dst_raw_attr=dst_raw,
+                routing_mode=self.wire_routing_mode,
+            )
+            self.addItem(w1)
+            self.addItem(w2)
+            self.wires.extend([w1, w2])
+            for p in (src_port, in_port, out_port, dst_port):
+                p.refresh_inline_state()
+            self._sync_node_connected_ports([src_port.node_item, node_item, dst_port.node_item])
+            self._assign_wire_lanes()
+
+        self.status_message.emit(
+            f"Inserted {node_item.node_name} between {src_port.node_item.node_name}.{src_raw} and {dst_port.node_item.node_name}.{dst_raw}"
+        )
+        self.graph_mutated.emit()
+        return True
+
     def open_port_picker(self, node_item: NodeItem, screen_pos: QtCore.QPoint) -> None:
         exposed_in = set(node_item.input_ports.keys())
         exposed_out = set(node_item.output_ports.keys())
@@ -2340,6 +2503,8 @@ class GraphView(QtWidgets.QGraphicsView):
         self._suppress_context_menu = False
         self._mmb_drag_node: NodeItem | None = None
         self._mmb_press_pos = QtCore.QPoint()
+        self._lmb_drag_node: NodeItem | None = None
+        self._lmb_drag_start_pos = QtCore.QPointF()
         self._find_matches: list[Any] = []
         self._find_index: int = -1
 
@@ -2860,6 +3025,9 @@ class GraphView(QtWidgets.QGraphicsView):
             elif isinstance(hit, (NodeItem, BackdropItem)):
                 self._lmb_item_deferred = True
                 self._scene.set_inspector_deferred(True)
+                if isinstance(hit, NodeItem):
+                    self._lmb_drag_node = hit
+                    self._lmb_drag_start_pos = QtCore.QPointF(hit.pos())
 
         super().mousePressEvent(event)
 
@@ -3000,6 +3168,18 @@ class GraphView(QtWidgets.QGraphicsView):
             return
 
         super().mouseReleaseEvent(event)
+        dragged_node = self._lmb_drag_node
+        drag_start = self._lmb_drag_start_pos
+        self._lmb_drag_node = None
+        if (
+            dragged_node is not None
+            and dragged_node.node_name in self._scene.nodes
+            and (dragged_node.pos() - drag_start).manhattanLength() >= 10.0
+            and len([it for it in self._scene.selectedItems() if isinstance(it, NodeItem)]) <= 1
+        ):
+            target_wire = self._scene.find_wire_under_node(dragged_node)
+            if target_wire is not None:
+                self._scene.insert_node_on_wire(dragged_node, target_wire)
         if self._rubber_banding:
             self._rubber_banding = False
             self._scene.set_selection_deferred(False)
@@ -3044,6 +3224,48 @@ class GraphView(QtWidgets.QGraphicsView):
             act_dup.triggered.connect(self._scene.duplicate_selected)
             menu.addAction(act_dup)
 
+            if len(sel_nodes) >= 2:
+                act_blend = QAction(f"Blend Selected Materials ({len(sel_nodes)})", menu)
+                act_blend.triggered.connect(
+                    lambda _=False, ns=[n.node_name for n in sel_nodes]: self._scene.blend_requested.emit(ns)
+                )
+                menu.addAction(act_blend)
+
+            if node_item.node_type in ("file", "aiImage"):
+                menu.addSeparator()
+                act_relink = QAction("Relink Texture...", menu)
+
+                def _relink(nitem=node_item) -> None:
+                    path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                        self,
+                        f"Relink Texture for {nitem.node_name}",
+                        os.path.dirname(nitem._file_meta.get("path", "") or "") or "",
+                        "Images (*.png *.jpg *.jpeg *.tif *.tiff *.exr *.tx *.hdr *.tga *.bmp *.psd);;All Files (*.*)",
+                    )
+                    if path and maya_bridge.set_texture_path(nitem.node_name, path):
+                        nitem.refresh_thumbnail(force_reload=True)
+                        self._scene.notify_plug_edited(nitem.node_name)
+                        self._scene.status_message.emit(f"Relinked {nitem.node_name} -> {os.path.basename(path)}")
+
+                act_relink.triggered.connect(_relink)
+                menu.addAction(act_relink)
+
+                tex_path = str(node_item._file_meta.get("path") or "")
+                act_reveal = QAction("Reveal in Explorer", menu)
+                act_reveal.setEnabled(bool(tex_path))
+
+                def _reveal(tp=tex_path) -> None:
+                    import subprocess
+
+                    norm = os.path.normpath(tp)
+                    if os.path.isfile(norm):
+                        subprocess.Popen(["explorer", "/select,", norm])
+                    elif os.path.isdir(os.path.dirname(norm)):
+                        subprocess.Popen(["explorer", os.path.dirname(norm)])
+
+                act_reveal.triggered.connect(_reveal)
+                menu.addAction(act_reveal)
+
             menu.addSeparator()
 
             act_assign = QAction("Assign Material to Selection", menu)
@@ -3062,6 +3284,10 @@ class GraphView(QtWidgets.QGraphicsView):
             act_rename = QAction("Rename Node...", menu)
             act_rename.triggered.connect(lambda: self._scene.request_rename_node(node_item))
             menu.addAction(act_rename)
+
+            act_remove_view = QAction("Remove Selected from Graph (Keep in Maya)", menu)
+            act_remove_view.triggered.connect(self._scene.remove_selected_from_graph)
+            menu.addAction(act_remove_view)
 
             act_del = QAction("Delete Selected (Del)", menu)
             act_del.triggered.connect(self._scene.delete_selected)
@@ -3123,9 +3349,10 @@ class GraphView(QtWidgets.QGraphicsView):
             act_create.triggered.connect(lambda: self.open_tab_search(global_pos, scene_pos))
             menu.addAction(act_create)
 
-            act_rs = QAction("New Redshift Standard Material", menu)
-            act_rs.triggered.connect(lambda: self._scene.add_node_at("RedshiftStandardMaterial", scene_pos))
-            menu.addAction(act_rs)
+            def_nt, def_lbl = maya_bridge.get_default_material_type()
+            act_new_mat = QAction(f"New {def_lbl} Material", menu)
+            act_new_mat.triggered.connect(lambda _=False, nt=def_nt: self._scene.add_node_at(nt, scene_pos))
+            menu.addAction(act_new_mat)
 
             menu.addSeparator()
             act_layout = QAction("Auto Layout (L)", menu)

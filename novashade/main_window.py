@@ -130,6 +130,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         scene.solo_requested.connect(self.toggle_solo_node)
         scene.undo_requested.connect(self._menu_undo)
         scene.redo_requested.connect(self._menu_redo)
+        scene.blend_requested.connect(self.blend_selected_materials)
         scene.display_mode_changed.connect(
             lambda mode, v=view: self._on_scene_display_mode_changed(v, mode)
         )
@@ -240,12 +241,19 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         tb.addSeparator()
 
         act_graph_sel = QAction(icons.get_icon("graph_sel"), "Graph Sel", self)
-        act_graph_sel.setToolTip("Graph materials & connections for selected Maya objects")
+        act_graph_sel.setToolTip("Graph Selected (Inputs + SG): Show upstream network of selected materials/objects")
         act_graph_sel.triggered.connect(self.graph_from_selection)
         tb.addAction(act_graph_sel)
 
+        act_graph_inout = QAction(icons.get_icon("graph_inout"), "Graph In+Out", self)
+        act_graph_inout.setToolTip(
+            "Graph All Connections (Upstream + Downstream): Include downstream shaders, RedshiftSprite, Blender, ShadingEngine, etc."
+        )
+        act_graph_inout.triggered.connect(self.graph_all_from_selection)
+        tb.addAction(act_graph_inout)
+
         act_add_sel = QAction(icons.get_icon("add_sel"), "Add Sel", self)
-        act_add_sel.setToolTip("Append selected Maya shading nodes to current graph")
+        act_add_sel.setToolTip("Add selected sidebar materials/nodes or Maya selection to current graph")
         act_add_sel.triggered.connect(self.append_from_selection)
         tb.addAction(act_add_sel)
 
@@ -270,6 +278,11 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         act_bd.setToolTip("Create Backdrop Around Selection (Shift+B)")
         act_bd.triggered.connect(lambda: self.graph_scene.create_backdrop_from_selection())
         tb.addAction(act_bd)
+
+        act_remove_sel = QAction(icons.get_icon("remove_sel"), "Remove Sel", self)
+        act_remove_sel.setToolTip("Remove Selected Nodes from Graph (keeps nodes in Maya scene)")
+        act_remove_sel.triggered.connect(self._remove_selected_from_graph)
+        tb.addAction(act_remove_sel)
 
         act_clear = QAction(icons.get_icon("clear"), "Clear", self)
         act_clear.setToolTip("Clear Current Graph")
@@ -545,6 +558,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         m_graph.addAction("Add Selected to Graph").triggered.connect(self.append_from_selection)
         m_graph.addSeparator()
         m_graph.addAction("Rearrange Graph\tL").triggered.connect(self._auto_layout_and_frame)
+        m_graph.addAction("Remove Selected from Graph").triggered.connect(self._remove_selected_from_graph)
         m_graph.addAction("Clear Graph").triggered.connect(self._clear_canvas_and_solo)
         m_graph.addSeparator()
         m_graph.addAction("Solo / Isolate Selected Node\tS").triggered.connect(self._menu_solo_selected)
@@ -602,8 +616,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         sel_maya = maya_bridge.get_materials_from_selection()
         if sel_maya:
             return sel_maya
-        mat = self.material_panel.selected_material()
-        return [mat] if mat else []
+        return self.material_panel.selected_materials()
 
     def _create_node_at_center(self, node_type: str) -> None:
         view = self.graph_view
@@ -804,6 +817,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
             append=False,
             include_upstream=include_upstream,
             include_downstream=include_downstream,
+            full_downstream=bool(include_downstream),
         )
         self.graph_view.frame_all()
         for s in seeds:
@@ -911,7 +925,6 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         )
 
     def _menu_show_about(self) -> None:
-        renderer = maya_bridge.get_active_renderer() or "maya"
         QtWidgets.QMessageBox.about(
             self,
             "About StormShade",
@@ -919,8 +932,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
             f"Version {__version__}<br><br>"
             f"Created by <b>Stormvn</b> with AI assistance.<br>"
             f"<i>Được tạo bởi <b>Stormvn</b> với sự giúp sức của AI.</i><br><br>"
-            f"Lightweight high-FPS shading editor for Autodesk Maya.<br>"
-            f"Active Renderer: <b>{renderer}</b>",
+            f"Lightweight high-FPS shading editor for Autodesk Maya.",
         )
 
     def _menu_check_updates(self) -> None:
@@ -1029,6 +1041,16 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         )
         self.material_panel.material_append_node_requested.connect(self.add_node_to_current_graph)
         self.material_panel.material_append_network_requested.connect(self.append_network_to_current_graph)
+        self.material_panel.materials_graph_requested.connect(self.graph_materials)
+        self.material_panel.materials_graph_full_requested.connect(
+            lambda mats: self.graph_materials(mats, full_downstream=True)
+        )
+        self.material_panel.materials_graph_new_tab_requested.connect(
+            lambda mats: self.graph_materials(mats, new_tab=True)
+        )
+        self.material_panel.materials_blend_requested.connect(self.blend_selected_materials)
+        self.material_panel.materials_append_nodes_requested.connect(self.add_nodes_to_current_graph)
+        self.material_panel.materials_append_networks_requested.connect(self.append_networks_to_current_graph)
         self.material_panel.create_material_requested.connect(self.create_new_material)
         self.material_panel.graph_selection_requested.connect(self.graph_from_selection)
         self.material_panel.status_message.connect(self.set_status)
@@ -1099,6 +1121,26 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
     def create_new_redshift_material(self) -> None:
         self.create_new_material("RedshiftStandardMaterial")
 
+    def blend_selected_materials(self, mat_names: list[str]) -> None:
+        names = list(dict.fromkeys(n for n in mat_names if n))
+        if len(names) < 2:
+            self.set_status("Select at least 2 materials to blend")
+            return
+        with self._monitor.suppress():
+            blender, _ = maya_bridge.blend_materials(names)
+        if not blender:
+            self.set_status("Could not create blender node for selected materials")
+            return
+        self.material_panel.refresh()
+        self.graph_scene.load_network(names + [blender], append=False, full_downstream=True)
+        self.graph_scene.auto_layout()
+        self.graph_view.frame_all()
+        if blender in self.graph_scene.nodes:
+            self.graph_scene.clearSelection()
+            self.graph_scene.nodes[blender].setSelected(True)
+        self._set_tab_auto_title(self.graph_tabs.currentIndex(), blender)
+        self.set_status(f"Blended {len(names)} materials into {blender}")
+
     def _clear_solo_safe(self) -> None:
         if self._solo_mgr.solo_node:
             with self._monitor.suppress():
@@ -1110,6 +1152,12 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         self._act_solo.setChecked(False)
         self._act_solo.setText("Solo (S)")
         self._act_solo.blockSignals(False)
+
+    def _remove_selected_from_graph(self) -> None:
+        sel_names = {it.node_name for it in self.graph_scene.selectedItems() if isinstance(it, NodeItem)}
+        if self._solo_mgr.solo_node and self._solo_mgr.solo_node in sel_names:
+            self._clear_solo_safe()
+        self.graph_scene.remove_selected_from_graph()
 
     def _clear_canvas_and_solo(self) -> None:
         self._clear_solo_safe()
@@ -1143,22 +1191,76 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         self._act_solo.blockSignals(False)
         self.set_status(f"Soloing {active}" if active else "Solo cleared (no downstream ShadingGroup or unsoloed)")
 
-    def graph_material(self, mat_name: str, new_tab: bool = False) -> None:
+    def graph_material(self, mat_name: str, new_tab: bool = False, full_downstream: bool = False) -> None:
         self._clear_solo_safe()
         if new_tab:
             self.add_new_tab(title="", switch_to=True)
         self._set_tab_auto_title(self.graph_tabs.currentIndex(), mat_name)
-        self.graph_scene.load_network([mat_name], append=False)
+        self.graph_scene.load_network([mat_name], append=False, full_downstream=full_downstream)
         self.graph_view.frame_all_or_selected()
         if mat_name in self.graph_scene.nodes:
             self.graph_scene.clearSelection()
             self.graph_scene.nodes[mat_name].setSelected(True)
+        if full_downstream:
+            self.set_status(
+                f"Graphed full In+Out network for {mat_name} ({len(self.graph_scene.nodes)} nodes, {len(self.graph_scene.wires)} connections)"
+            )
+
+    def graph_materials(
+        self,
+        mat_names: list[str],
+        new_tab: bool = False,
+        full_downstream: bool = False,
+    ) -> None:
+        names = list(dict.fromkeys(n for n in mat_names if n))
+        if not names:
+            return
+        if len(names) == 1:
+            self.graph_material(names[0], new_tab=new_tab, full_downstream=full_downstream)
+            return
+        self._clear_solo_safe()
+        if new_tab:
+            self.add_new_tab(title="", switch_to=True)
+        self._set_tab_auto_title(self.graph_tabs.currentIndex(), f"{names[0]} (+{len(names) - 1})")
+        self.graph_scene.load_network(names, append=False, full_downstream=full_downstream)
+        self.graph_scene.clearSelection()
+        for name in names:
+            item = self.graph_scene.nodes.get(name)
+            if item is not None:
+                item.setSelected(True)
+        self.graph_view.frame_all()
+        if full_downstream:
+            self.set_status(
+                f"Graphed full In+Out network for {len(names)} node(s) ({len(self.graph_scene.nodes)} nodes, {len(self.graph_scene.wires)} connections)"
+            )
+        else:
+            self.set_status(
+                f"Graphed {len(names)} selected materials ({len(self.graph_scene.nodes)} nodes, {len(self.graph_scene.wires)} connections)"
+            )
 
     def add_node_to_current_graph(self, node_name: str) -> None:
         if not node_name:
             return
         center = self.graph_view.mapToScene(self.graph_view.viewport().rect().center())
         self.graph_scene.add_existing_node_at(node_name, center, include_network=False)
+
+    def add_nodes_to_current_graph(self, node_names: list[str]) -> None:
+        names = list(dict.fromkeys(n for n in node_names if n))
+        if not names:
+            return
+        center = self.graph_view.mapToScene(self.graph_view.viewport().rect().center())
+        added_items = []
+        for idx, name in enumerate(names):
+            pos = QtCore.QPointF(center.x(), center.y() + idx * 140.0)
+            item = self.graph_scene.add_existing_node_at(name, pos, include_network=False)
+            if item is not None:
+                added_items.append(item)
+        if added_items:
+            self.graph_scene.clearSelection()
+            for item in added_items:
+                item.setSelected(True)
+            if len(added_items) > 1:
+                self.graph_view.frame_all_or_selected()
 
     def append_network_to_current_graph(self, node_name: str) -> None:
         if not node_name:
@@ -1172,24 +1274,69 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
             self.graph_scene.nodes[node_name].setSelected(True)
         self.graph_view.frame_all()
 
-    def graph_from_selection(self) -> None:
-        mats = maya_bridge.get_materials_from_selection()
-        if not mats:
-            self.set_status("No materials or shading nodes found on selection")
+    def append_networks_to_current_graph(self, node_names: list[str]) -> None:
+        names = list(dict.fromkeys(n for n in node_names if n))
+        if not names:
             return
-        self._clear_solo_safe()
-        self.graph_scene.load_network(mats, append=False)
-        self.graph_view.frame_all_or_selected()
-        if len(mats) == 1:
-            self._set_tab_auto_title(self.graph_tabs.currentIndex(), mats[0])
+        if not self.graph_scene.nodes:
+            self.graph_materials(names)
+            return
+        self.graph_scene.load_network(names, append=True)
+        self.graph_scene.clearSelection()
+        for name in names:
+            item = self.graph_scene.nodes.get(name)
+            if item is not None:
+                item.setSelected(True)
+        self.graph_view.frame_all()
+
+    def graph_from_selection(self) -> None:
+        panel_sel = self.material_panel.selected_materials()
+        if (self.material_panel._list.hasFocus() and panel_sel) or len(panel_sel) >= 2:
+            self.graph_materials(panel_sel)
+            return
+        mats = maya_bridge.get_materials_from_selection()
+        if mats:
+            self.graph_materials(mats)
+            return
+        graph_sel = [it.node_name for it in self.graph_scene.selectedItems() if isinstance(it, NodeItem)]
+        if graph_sel:
+            self.graph_materials(graph_sel)
+            return
+        if len(panel_sel) == 1:
+            self.graph_material(panel_sel[0])
+            return
+        self.set_status("Select materials in the sidebar, nodes in the graph, or objects in Maya first")
+
+    def graph_all_from_selection(self) -> None:
+        panel_sel = self.material_panel.selected_materials()
+        graph_sel = [it.node_name for it in self.graph_scene.selectedItems() if isinstance(it, NodeItem)]
+        if self.material_panel._list.hasFocus() and panel_sel:
+            seeds = panel_sel
+        elif graph_sel:
+            seeds = graph_sel
+        elif len(panel_sel) >= 2:
+            seeds = panel_sel
+        else:
+            maya_sel = maya_bridge.get_materials_from_selection()
+            seeds = maya_sel if maya_sel else panel_sel
+        if not seeds:
+            self.set_status("Select nodes in the graph, materials in the sidebar, or objects in Maya first")
+            return
+        self.graph_materials(seeds, full_downstream=True)
 
     def append_from_selection(self) -> None:
-        mats = maya_bridge.get_materials_from_selection()
-        if not mats:
-            self.set_status("Select a Maya object or shading node first")
+        panel_sel = self.material_panel.selected_materials()
+        if len(panel_sel) >= 2:
+            self.append_networks_to_current_graph(panel_sel)
             return
-        self.graph_scene.load_network(mats, append=True)
-        self.graph_view.frame_all_or_selected()
+        mats = maya_bridge.get_materials_from_selection()
+        if mats:
+            self.append_networks_to_current_graph(mats)
+            return
+        if len(panel_sel) == 1:
+            self.append_networks_to_current_graph(panel_sel)
+            return
+        self.set_status("Select materials in the sidebar or objects in Maya first")
 
     def _schedule_material_refresh(self) -> None:
         self._mat_refresh_timer.start()

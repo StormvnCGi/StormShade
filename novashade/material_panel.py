@@ -92,6 +92,12 @@ class _DraggableMaterialList(QtWidgets.QListWidget):
         self._suppress_next_click = False
         btn = event.button()
         if btn in (QtCore.Qt.MiddleButton, QtCore.Qt.LeftButton):
+            mods = event.modifiers()
+            if btn == QtCore.Qt.LeftButton and (mods & (QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)):
+                self._drag_item = None
+                self._drag_button = None
+                super().mousePressEvent(event)
+                return
             pos = event_pos(event)
             item = self.itemAt(pos)
             if item is not None and item.data(QtCore.Qt.UserRole):
@@ -196,6 +202,12 @@ class MaterialPanel(QtWidgets.QWidget):
     material_graph_new_tab_requested = QtCore.Signal(str)
     material_append_node_requested = QtCore.Signal(str)
     material_append_network_requested = QtCore.Signal(str)
+    materials_graph_requested = QtCore.Signal(list)
+    materials_graph_full_requested = QtCore.Signal(list)
+    materials_graph_new_tab_requested = QtCore.Signal(list)
+    materials_blend_requested = QtCore.Signal(list)
+    materials_append_nodes_requested = QtCore.Signal(list)
+    materials_append_networks_requested = QtCore.Signal(list)
     create_material_requested = QtCore.Signal(object)
     graph_selection_requested = QtCore.Signal()
     status_message = QtCore.Signal(str)
@@ -256,7 +268,7 @@ class MaterialPanel(QtWidgets.QWidget):
         btn_row.addWidget(self._new_mat_btn, 1)
 
         self._from_sel_btn = QtWidgets.QPushButton("From Sel")
-        self._from_sel_btn.setToolTip("Graph materials/nodes on selected Maya objects")
+        self._from_sel_btn.setToolTip("Graph selected sidebar items (Ctrl/Shift multi-select) or selected Maya objects")
         self._from_sel_btn.clicked.connect(self.graph_selection_requested.emit)
         btn_row.addWidget(self._from_sel_btn)
 
@@ -274,9 +286,11 @@ class MaterialPanel(QtWidgets.QWidget):
         layout.addWidget(self._filter_edit)
 
         self._list = _DraggableMaterialList()
+        self._list.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self._list.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self._list.customContextMenuRequested.connect(self._open_context_menu)
         self._list.itemClicked.connect(self._on_item_clicked)
+        self._list.itemDoubleClicked.connect(self._on_item_double_clicked)
         layout.addWidget(self._list, 1)
 
         self.refresh()
@@ -299,7 +313,24 @@ class MaterialPanel(QtWidgets.QWidget):
         self._list.set_drag_badge(badge_lbl, badge_col)
         self.refresh()
 
+    def selected_materials(self) -> list[str]:
+        seen: set[str] = set()
+        selected: list[str] = []
+        for i in range(self._list.count()):
+            item = self._list.item(i)
+            if item is not None and item.isSelected():
+                val = item.data(QtCore.Qt.UserRole)
+                if val:
+                    name = str(val)
+                    if name not in seen:
+                        seen.add(name)
+                        selected.append(name)
+        return selected
+
     def selected_material(self) -> str | None:
+        sel = self.selected_materials()
+        if sel:
+            return sel[0]
         item = self._list.currentItem()
         if item is None:
             return None
@@ -313,6 +344,7 @@ class MaterialPanel(QtWidgets.QWidget):
         self._render_list()
 
     def _render_list(self) -> None:
+        prev_sel = set(self.selected_materials())
         q = self._filter_edit.text().strip().lower()
         self._list.clear()
         for mat in self._materials:
@@ -326,27 +358,95 @@ class MaterialPanel(QtWidgets.QWidget):
             item.setSizeHint(QtCore.QSize(0, 44))
             self._list.addItem(item)
             self._list.setItemWidget(item, _MaterialRowWidget(mat, label))
+            if mat["name"] in prev_sel:
+                item.setSelected(True)
 
     def _on_item_clicked(self, item: QtWidgets.QListWidgetItem) -> None:
         if self._list.consume_suppress_click():
             return
+        sel = self.selected_materials()
+        if len(sel) > 1:
+            self.status_message.emit(
+                f"Selected {len(sel)} item(s) — click Graph Sel / Graph In+Out or Right-Click"
+            )
+        elif len(sel) == 1:
+            self.status_message.emit(
+                f"Selected '{sel[0]}' — double-click to open in new tab, or use Graph Sel / Graph In+Out"
+            )
+
+    def _on_item_double_clicked(self, item: QtWidgets.QListWidgetItem) -> None:
         mat_name = item.data(QtCore.Qt.UserRole)
         if mat_name:
-            if QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.ControlModifier:
-                self.material_graph_new_tab_requested.emit(str(mat_name))
-            else:
-                self.material_graph_requested.emit(str(mat_name))
+            self.material_graph_new_tab_requested.emit(str(mat_name))
 
     def _open_context_menu(self, pos: QtCore.QPoint) -> None:
         item = self._list.itemAt(pos)
         node_name = item.data(QtCore.Qt.UserRole) if item else None
         cat = self._active_category
+        sel = self.selected_materials()
 
         menu = QtWidgets.QMenu(self)
-        if node_name:
+        if node_name and len(sel) > 1 and node_name in sel:
+            act_graph_sel = QAction(f"Graph Selected ({len(sel)})", menu)
+            act_graph_sel.triggered.connect(lambda _=False, names=list(sel): self.materials_graph_requested.emit(names))
+            menu.addAction(act_graph_sel)
+
+            act_graph_full = QAction(f"Graph Full Network ({len(sel)} Selected, In+Out)", menu)
+            act_graph_full.triggered.connect(
+                lambda _=False, names=list(sel): self.materials_graph_full_requested.emit(names)
+            )
+            menu.addAction(act_graph_full)
+
+            act_graph_tab = QAction(f"Graph Selected ({len(sel)}) in New Tab", menu)
+            act_graph_tab.triggered.connect(
+                lambda _=False, names=list(sel): self.materials_graph_new_tab_requested.emit(names)
+            )
+            menu.addAction(act_graph_tab)
+
+            if cat == "materials":
+                act_blend = QAction(f"Blend Selected Materials ({len(sel)})", menu)
+                act_blend.triggered.connect(
+                    lambda _=False, names=list(sel): self.materials_blend_requested.emit(names)
+                )
+                menu.addAction(act_blend)
+
+            act_add_nodes = QAction(f"Add Selected ({len(sel)}) Nodes to Current Graph", menu)
+            act_add_nodes.triggered.connect(
+                lambda _=False, names=list(sel): self.materials_append_nodes_requested.emit(names)
+            )
+            menu.addAction(act_add_nodes)
+
+            act_add_nets = QAction(f"Add Selected ({len(sel)}) Networks to Current Graph", menu)
+            act_add_nets.triggered.connect(
+                lambda _=False, names=list(sel): self.materials_append_networks_requested.emit(names)
+            )
+            menu.addAction(act_add_nets)
+
+            menu.addSeparator()
+            if cat == "lights":
+                act_del = QAction(f"Delete Selected Lights ({len(sel)})", menu)
+                act_del.triggered.connect(lambda _=False, names=list(sel): self._delete_many(names, is_lights=True))
+                menu.addAction(act_del)
+            else:
+                built_ins = (
+                    maya_bridge.DEFAULT_BUILT_IN_MATERIALS
+                    if cat == "materials"
+                    else (maya_bridge.DEFAULT_BUILT_IN_SHADING_GROUPS if cat == "shading_groups" else set())
+                )
+                deletable = [n for n in sel if n not in built_ins]
+                if deletable:
+                    act_del = QAction(f"Delete Selected ({len(deletable)})", menu)
+                    act_del.triggered.connect(lambda _=False, names=list(deletable): self._delete_many(names))
+                    menu.addAction(act_del)
+            menu.addSeparator()
+        elif node_name:
             act_graph = QAction(f"Graph '{node_name}'", menu)
             act_graph.triggered.connect(lambda: self.material_graph_requested.emit(node_name))
             menu.addAction(act_graph)
+
+            act_graph_full = QAction(f"Graph Full Network '{node_name}' (In+Out)", menu)
+            act_graph_full.triggered.connect(lambda: self.materials_graph_full_requested.emit([node_name]))
+            menu.addAction(act_graph_full)
 
             act_graph_tab = QAction(f"Graph '{node_name}' in New Tab", menu)
             act_graph_tab.triggered.connect(lambda: self.material_graph_new_tab_requested.emit(node_name))
@@ -487,6 +587,16 @@ class MaterialPanel(QtWidgets.QWidget):
             actual = maya_bridge.rename_node(node_name, new_name.strip())
             self.refresh()
             self.material_graph_requested.emit(actual)
+
+    def _delete_many(self, names: list[str], is_lights: bool = False) -> None:
+        if not names:
+            return
+        if is_lights:
+            removed = sum(1 for n in names if maya_bridge.delete_light_node(n))
+        else:
+            removed = maya_bridge.delete_nodes(names)
+        self.refresh()
+        self.status_message.emit(f"Deleted {removed} item(s)")
 
     def _delete(self, node_name: str) -> None:
         maya_bridge.delete_nodes([node_name])

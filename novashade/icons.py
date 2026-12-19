@@ -38,11 +38,33 @@ def _draw_icon(p: QtGui.QPainter, name: str, color: QtGui.QColor) -> None:
         path.cubicTo(QtCore.QPointF(10.2, 5.8), QtCore.QPointF(7.8, 12.2), QtCore.QPointF(10.5, 12.2))
         p.drawPath(path)
 
+    elif name == "graph_inout":
+        p.setBrush(fill_soft)
+        p.drawRoundedRect(QtCore.QRectF(1.4, 6.8, 3.8, 4.4), 1.1, 1.1)
+        p.setBrush(fill_mid)
+        p.drawRoundedRect(QtCore.QRectF(7.1, 5.8, 3.8, 6.4), 1.1, 1.1)
+        p.setBrush(fill_soft)
+        p.drawRoundedRect(QtCore.QRectF(12.8, 2.8, 3.8, 4.2), 1.1, 1.1)
+        p.drawRoundedRect(QtCore.QRectF(12.8, 10.8, 3.8, 4.2), 1.1, 1.1)
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.setPen(thin_pen)
+        p.drawLine(QtCore.QPointF(5.2, 9.0), QtCore.QPointF(7.1, 9.0))
+        p.drawLine(QtCore.QPointF(10.9, 9.0), QtCore.QPointF(11.8, 9.0))
+        p.drawLine(QtCore.QPointF(11.8, 4.9), QtCore.QPointF(11.8, 12.9))
+        p.drawLine(QtCore.QPointF(11.8, 4.9), QtCore.QPointF(12.8, 4.9))
+        p.drawLine(QtCore.QPointF(11.8, 12.9), QtCore.QPointF(12.8, 12.9))
+
     elif name == "add_sel":
         p.setBrush(fill_soft)
         p.drawRoundedRect(QtCore.QRectF(2.4, 5.2, 9.2, 9.2), 1.8, 1.8)
         p.setBrush(QtCore.Qt.NoBrush)
         p.drawLine(QtCore.QPointF(13.8, 2.5), QtCore.QPointF(13.8, 7.5))
+        p.drawLine(QtCore.QPointF(11.3, 5.0), QtCore.QPointF(16.3, 5.0))
+
+    elif name == "remove_sel":
+        p.setBrush(fill_soft)
+        p.drawRoundedRect(QtCore.QRectF(2.4, 5.2, 9.2, 9.2), 1.8, 1.8)
+        p.setBrush(QtCore.Qt.NoBrush)
         p.drawLine(QtCore.QPointF(11.3, 5.0), QtCore.QPointF(16.3, 5.0))
 
     elif name == "tab_search":
