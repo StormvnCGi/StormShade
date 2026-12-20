@@ -1,6 +1,6 @@
 {
-  "version": "1.06",
-  "changelog": "- Prevented duplicate material tabs when double-clicking an already-open material in the sidebar (now switches to and focuses the existing tab)\n- Added direct MMB (and LMB) drag-and-drop for single or multi-selected materials into Material Groups (and Ungrouped) with blue target header highlight and auto-scrolling list\n- Changed default Property Zoom Threshold from 0.65x to 0.45x so node properties remain visible further out by default\n- Upgraded node zoom rendering to 3-tier smart LOD (Full >= 0.45x, Mid 0.22x-0.45x with connected port dots & subtitle, Overview < 0.22x) with selected-node priority so the active node stays full-detail down to 0.22x\n- Includes all v1.05 features: Maya Hypershade-style radial Marking Menu with zero-lag inline submenus, zoom-in deadlock fix (MIN_ZOOM 0.04x), in-graph Material Group menu, custom group colors, and non-intrusive Graph-to-Sidebar selection sync",
+  "version": "1.061",
+  "changelog": "- Hotfix: Fixed radial Marking Menu staying stuck open after releasing Right-Click (now closes immediately on RMB release, with an app-level _MarkingMenuGuardFilter failsafe for outside release, Esc, and window deactivate)\n- Hotfix: Fixed QtCore.QEvent constant references in _MarkingMenuGuardFilter\n- Includes all v1.06 features: Smart 3-tier LOD with selected-node priority (0.45x default threshold), no duplicate material tabs on double-click, MMB/LMB drag-and-drop into Material Groups, Maya Hypershade-style radial Marking Menu, custom group colors, and zoom-in deadlock fix",
   "download_url": "",
   "sha256": ""
 }

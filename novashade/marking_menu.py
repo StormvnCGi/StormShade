@@ -56,6 +56,43 @@ class MarkingMenuItem:
     submenu: list["MarkingMenuItem"] = field(default_factory=list)
 
 
+class _MarkingMenuGuardFilter(QtCore.QObject):
+    """App-level failsafe so MayaMarkingMenu never stays stuck when RMB is released anywhere."""
+
+    def __init__(self, menu: "MayaMarkingMenu") -> None:
+        super().__init__(menu)
+        self._menu = menu
+
+    def eventFilter(self, obj: QtCore.QObject, event: QtCore.QEvent) -> bool:  # type: ignore[override]
+        menu = self._menu
+        if menu._closing or not menu.isVisible():
+            return False
+        etype = event.type()
+        if etype == QtCore.QEvent.ApplicationDeactivate:
+            menu.close_menu()
+            return False
+        if etype == QtCore.QEvent.KeyPress and getattr(event, "key", lambda: None)() == QtCore.Qt.Key_Escape:
+            menu.close_menu()
+            return True
+        if etype == QtCore.QEvent.MouseButtonRelease and getattr(event, "button", lambda: None)() == QtCore.Qt.RightButton:
+            if not menu._sticky_open:
+                menu.handle_rmb_release(QtGui.QCursor.pos())
+                return True
+        if etype == QtCore.QEvent.MouseMove and not menu._sticky_open:
+            btns = getattr(event, "buttons", None)
+            if callable(btns) and not (btns() & QtCore.Qt.RightButton):
+                menu.handle_rmb_release(QtGui.QCursor.pos())
+                return False
+        if etype == QtCore.QEvent.MouseButtonPress and menu._sticky_open:
+            btn = getattr(event, "button", lambda: None)()
+            if btn in (QtCore.Qt.LeftButton, QtCore.Qt.RightButton):
+                gp = QtGui.QCursor.pos()
+                lp = menu.mapFromGlobal(gp)
+                if not menu.rect().contains(lp):
+                    menu.close_menu()
+        return False
+
+
 class MayaMarkingMenu(QtWidgets.QWidget):
     """Translucent overlay rendering Maya-style radial buttons, drag stroke, vertical list, and inline submenus."""
 
@@ -80,6 +117,7 @@ class MayaMarkingMenu(QtWidgets.QWidget):
         self._open_submenu_index: int = -1
         self._active_submenu_row: int = -1
         self._closing = False
+        self._guard_filter: _MarkingMenuGuardFilter | None = None
 
         self._font = QtGui.QFont("Segoe UI", 9)
         self._font.setPixelSize(12)
@@ -202,6 +240,10 @@ class MayaMarkingMenu(QtWidgets.QWidget):
         self.setGeometry(win_x, win_y, win_w, win_h)
 
     def show_menu(self) -> None:
+        app = QtWidgets.QApplication.instance()
+        if app is not None and self._guard_filter is None:
+            self._guard_filter = _MarkingMenuGuardFilter(self)
+            app.installEventFilter(self._guard_filter)
         self.show()
         self.raise_()
 
@@ -209,6 +251,14 @@ class MayaMarkingMenu(QtWidgets.QWidget):
         if self._closing:
             return
         self._closing = True
+        if self._guard_filter is not None:
+            app = QtWidgets.QApplication.instance()
+            if app is not None:
+                try:
+                    app.removeEventFilter(self._guard_filter)
+                except Exception:
+                    pass
+            self._guard_filter = None
         self._open_submenu_index = -1
         self._active_submenu_row = -1
         if self.isVisible():
@@ -320,16 +370,9 @@ class MayaMarkingMenu(QtWidgets.QWidget):
         return False
 
     def handle_rmb_release(self, global_pos: QtCore.QPoint) -> None:
-        self.update_cursor(global_pos)
-        elapsed = time.monotonic() - self._press_time
-        moved = (global_pos - self._anchor_global).manhattanLength()
-
-        # Quick right-click with minimal movement: stay open for normal LMB clicking
-        if elapsed < 0.20 and moved < 10 and not self._sticky_open:
-            self._sticky_open = True
-            self.update()
+        if self._closing:
             return
-
+        self.update_cursor(global_pos)
         if not self._trigger_active():
             self.close_menu()
 
