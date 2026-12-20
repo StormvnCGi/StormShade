@@ -31,7 +31,7 @@ DEFAULT_UI_PREFS: dict[str, Any] = {
     "show_materials": True,
     "show_inspector": True,
     "display_mode": 2,
-    "property_lod_threshold": 0.65,
+    "property_lod_threshold": 0.45,
     "splitter_sizes": None,
     "auto_check_updates": True,
     "last_update_check": 0.0,

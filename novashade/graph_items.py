@@ -1329,7 +1329,7 @@ class NodeItem(QtWidgets.QGraphicsItem):
         p.setBrush(QtCore.Qt.NoBrush)
         p.drawRoundedRect(self._card_rect, CARD_RADIUS, CARD_RADIUS)
 
-        if not self.collapsed:
+        if not self.collapsed and ref_lod >= 0.22:
             p.setPen(res["port_outline_pen"])
             for port in self._all_ports_list:
                 base_r = (PORT_RADIUS - 0.8) if port.is_child else PORT_RADIUS
@@ -1340,8 +1340,9 @@ class NodeItem(QtWidgets.QGraphicsItem):
                 )
                 p.drawEllipse(port._socket_pos, base_r, base_r)
 
-        self.other_in_port.paint(p, res)
-        self.other_out_port.paint(p, res)
+        if ref_lod >= 0.22:
+            self.other_in_port.paint(p, res)
+            self.other_out_port.paint(p, res)
 
         # Step B: Native 1:1 hinted screen-pixel text (zero blurry micro-text)
         p.resetTransform()
@@ -1362,7 +1363,7 @@ class NodeItem(QtWidgets.QGraphicsItem):
                 break
 
         elided_title = chosen_fm.elidedText(self.node_name, QtCore.Qt.ElideRight, int(avail_w_px))
-        if banner_h_px >= chosen_px + 13.0:
+        if ref_lod >= 0.22 and banner_h_px >= chosen_px + 13.0:
             sub_font, sub_fm = _get_lod_font(9, bold=False)
             line_h1 = float(chosen_px + 3)
             line_h2 = 12.0
@@ -1438,10 +1439,13 @@ class NodeItem(QtWidgets.QGraphicsItem):
         dpr = _get_screen_dpr(widget)
         scene = self.scene()
         interactive_zoom = bool(getattr(scene, "_interactive_zooming", False)) if scene is not None else False
-        lod_threshold = float(getattr(scene, "property_lod_threshold", 0.65)) if scene is not None else 0.65
+        lod_threshold = float(getattr(scene, "property_lod_threshold", 0.45)) if scene is not None else 0.45
         res = _get_paint_res()
 
-        if lod < lod_threshold:
+        # 3-tier smart LOD with selected-node priority:
+        # Selected node stays full-detail down to 0.22x so ports remain readable & wireable while zoomed out.
+        selected_priority = self.isSelected() and lod >= 0.22
+        if lod < lod_threshold and not selected_priority:
             if self._lod_pixmap is None or (
                 not interactive_zoom
                 and (abs(lod - self._lod_baked_lod) > 0.002 or abs(dpr - self._lod_baked_dpr) >= 0.01)

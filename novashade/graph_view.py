@@ -71,7 +71,7 @@ class GraphScene(QtWidgets.QGraphicsScene):
         self.hide_place2d: bool = False
         self.wire_routing_mode: str = "lanes"
         self.default_display_mode: int = DISPLAY_CONNECTED
-        self.property_lod_threshold: float = 0.65
+        self.property_lod_threshold: float = 0.45
         self._selected_node_set: set[NodeItem] = set()
         self._selection_deferred: bool = False
         self._inspector_deferred: bool = False

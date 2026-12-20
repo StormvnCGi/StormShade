@@ -219,12 +219,13 @@ class NodeMmbDragSession:
         cls.update(global_pos)
 
     @classmethod
-    def _find_drop_target(cls, global_pos: QtCore.QPoint) -> tuple[Any, Any, Any, Any]:
+    def _find_drop_target(cls, global_pos: QtCore.QPoint) -> tuple[Any, Any, Any, Any, Any]:
         w = QtWidgets.QApplication.widgetAt(global_pos)
         attr_row = None
         section_header = None
         inspect_header = None
         canvas_target = None
+        list_group_target = None
         scroll_area = None
 
         cur = w
@@ -235,9 +236,11 @@ class NodeMmbDragSession:
                 section_header = cur
             if inspect_header is None and hasattr(cur, "handle_mmb_inspect_drop"):
                 inspect_header = cur
+            if list_group_target is None and hasattr(cur, "handle_mmb_list_drop"):
+                list_group_target = cur
             if canvas_target is None and hasattr(cur, "handle_mmb_canvas_drop"):
                 canvas_target = cur
-            if scroll_area is None and isinstance(cur, QtWidgets.QScrollArea):
+            if scroll_area is None and isinstance(cur, QtWidgets.QAbstractScrollArea):
                 scroll_area = cur
             cur = cur.parentWidget()
 
@@ -250,7 +253,7 @@ class NodeMmbDragSession:
             elif local_pt.y() > vp.height() - 24:
                 vbar.setValue(vbar.value() + 18)
 
-        return attr_row, section_header, inspect_header, canvas_target
+        return attr_row, section_header, inspect_header, canvas_target, list_group_target
 
     @classmethod
     def update(cls, global_pos: QtCore.QPoint) -> None:
@@ -259,15 +262,19 @@ class NodeMmbDragSession:
 
         cls._position_badge(global_pos)
 
-        attr_row, section_header, inspect_header, canvas_target = cls._find_drop_target(global_pos)
+        attr_row, section_header, inspect_header, canvas_target, list_group_target = cls._find_drop_target(global_pos)
         cls._schedule_section_expand(section_header)
 
         target = None
         is_canvas = False
+        is_list_group = False
         if attr_row is not None and attr_row.can_accept_mmb_node(cls._src_node):
             target = attr_row
         elif inspect_header is not None:
             target = inspect_header
+        elif list_group_target is not None and list_group_target.can_accept_mmb_group_drop(cls._src_node, global_pos):
+            target = list_group_target
+            is_list_group = True
         elif cls._allow_canvas_drop and canvas_target is not None:
             target = canvas_target
             is_canvas = True
@@ -285,10 +292,16 @@ class NodeMmbDragSession:
                 except Exception:
                     pass
 
+        if is_list_group and list_group_target is not None:
+            try:
+                list_group_target.update_mmb_group_hover(global_pos)
+            except Exception:
+                pass
+
         if cls._cursor_overridden:
             if target is None:
                 want = QtCore.Qt.ClosedHandCursor
-            elif is_canvas:
+            elif is_canvas or is_list_group:
                 want = QtCore.Qt.DragCopyCursor
             else:
                 want = QtCore.Qt.DragLinkCursor
@@ -303,8 +316,13 @@ class NodeMmbDragSession:
         src_node = cls._src_node
         allow_canvas = cls._allow_canvas_drop
         mods = QtWidgets.QApplication.keyboardModifiers()
-        attr_row, _, inspect_header, canvas_target = cls._find_drop_target(global_pos)
+        attr_row, _, inspect_header, canvas_target, list_group_target = cls._find_drop_target(global_pos)
         valid_row = attr_row if (attr_row is not None and attr_row.can_accept_mmb_node(src_node)) else None
+        valid_list = (
+            list_group_target
+            if (list_group_target is not None and list_group_target.can_accept_mmb_group_drop(src_node, global_pos))
+            else None
+        )
         cls.cancel()
 
         if valid_row is not None:
@@ -318,6 +336,15 @@ class NodeMmbDragSession:
             QtCore.QTimer.singleShot(
                 0,
                 lambda h=inspect_header, s=src_node: h.handle_mmb_inspect_drop(s) if shiboken.isValid(h) else None,
+            )
+            return True
+        if valid_list is not None:
+            gpos = QtCore.QPoint(global_pos)
+            QtCore.QTimer.singleShot(
+                0,
+                lambda lst=valid_list, s=src_node, gp=gpos: (
+                    lst.handle_mmb_list_drop(s, gp) if shiboken.isValid(lst) else None
+                ),
             )
             return True
         if allow_canvas and canvas_target is not None:

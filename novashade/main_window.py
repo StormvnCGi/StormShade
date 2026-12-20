@@ -119,7 +119,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         scene.wire_routing_mode = "lanes" if self._act_toggle_lanes.isChecked() else "curved"
         scene.hide_place2d = not self._act_toggle_p2d.isChecked()
         scene.default_display_mode = self._current_toolbar_display_mode()
-        scene.property_lod_threshold = float(self.history.get_ui_pref("property_lod_threshold", 0.65) or 0.65)
+        scene.property_lod_threshold = float(self.history.get_ui_pref("property_lod_threshold", 0.45) or 0.45)
 
         view = GraphView(scene, self.graph_tabs)
         view._custom_tab_title = has_custom  # type: ignore[attr-defined]
@@ -608,12 +608,12 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         self._lod_group = QActionGroup(self)
         self._lod_group.setExclusive(True)
         self._lod_actions: dict[float, QAction] = {}
-        cur_lod = float(self.history.get_ui_pref("property_lod_threshold", 0.65) or 0.65)
+        cur_lod = float(self.history.get_ui_pref("property_lod_threshold", 0.45) or 0.45)
         for val, lbl in (
             (0.15, "Always Show (0.15×)"),
             (0.30, "0.30×"),
-            (0.45, "0.45×"),
-            (0.65, "0.65× (Default)"),
+            (0.45, "0.45× (Default)"),
+            (0.65, "0.65×"),
             (0.85, "0.85×"),
         ):
             act = QAction(lbl, m_lod)
@@ -1228,10 +1228,43 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         self._act_solo.blockSignals(False)
         self.set_status(f"Soloing {active}" if active else "Solo cleared (no downstream ShadingGroup or unsoloed)")
 
+    def _find_existing_tab_for_seeds(self, names: list[str]) -> int:
+        """Return tab index if an existing tab was opened for the exact same material/seed set."""
+        target_key = tuple(sorted(set(names)))
+        if not target_key:
+            return -1
+        for i in range(self.graph_tabs.count()):
+            w = self.graph_tabs.widget(i)
+            if not isinstance(w, GraphView):
+                continue
+            tab_key = getattr(w, "_tab_source_key", None)
+            if tab_key == target_key:
+                return i
+            # Fallback for tabs restored from saved session before _tab_source_key was set
+            scene = w.scene()
+            seeds = getattr(scene, "_current_seeds", None) or []
+            if seeds and tuple(sorted(set(seeds))) == target_key:
+                return i
+        return -1
+
     def graph_material(self, mat_name: str, new_tab: bool = False, full_downstream: bool = False) -> None:
+        if new_tab:
+            existing_idx = self._find_existing_tab_for_seeds([mat_name])
+            if existing_idx >= 0:
+                self.graph_tabs.setCurrentIndex(existing_idx)
+                view = self.graph_tabs.widget(existing_idx)
+                if isinstance(view, GraphView):
+                    scene = view.scene()
+                    if mat_name in scene.nodes:
+                        scene.clearSelection()
+                        scene.nodes[mat_name].setSelected(True)
+                    view.setFocus()
+                self.set_status(f"Switched to existing tab '{self.graph_tabs.tabText(existing_idx)}'")
+                return
         self._clear_solo_safe()
         if new_tab:
             self.add_new_tab(title="", switch_to=True)
+        self.graph_view._tab_source_key = (mat_name,)  # type: ignore[attr-defined]
         self._set_tab_auto_title(self.graph_tabs.currentIndex(), mat_name)
         self.graph_scene.load_network([mat_name], append=False, full_downstream=full_downstream)
         self.graph_view.frame_all_or_selected()
@@ -1255,9 +1288,25 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         if len(names) == 1:
             self.graph_material(names[0], new_tab=new_tab, full_downstream=full_downstream)
             return
+        if new_tab:
+            existing_idx = self._find_existing_tab_for_seeds(names)
+            if existing_idx >= 0:
+                self.graph_tabs.setCurrentIndex(existing_idx)
+                view = self.graph_tabs.widget(existing_idx)
+                if isinstance(view, GraphView):
+                    scene = view.scene()
+                    scene.clearSelection()
+                    for name in names:
+                        item = scene.nodes.get(name)
+                        if item is not None:
+                            item.setSelected(True)
+                    view.setFocus()
+                self.set_status(f"Switched to existing tab '{self.graph_tabs.tabText(existing_idx)}'")
+                return
         self._clear_solo_safe()
         if new_tab:
             self.add_new_tab(title="", switch_to=True)
+        self.graph_view._tab_source_key = tuple(sorted(set(names)))  # type: ignore[attr-defined]
         self._set_tab_auto_title(self.graph_tabs.currentIndex(), f"{names[0]} (+{len(names) - 1})")
         self.graph_scene.load_network(names, append=False, full_downstream=full_downstream)
         self.graph_scene.clearSelection()
@@ -1504,7 +1553,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
             self._act_lod_custom.setChecked(not matched)
 
     def _prompt_custom_property_lod_threshold(self) -> None:
-        cur = float(self.history.get_ui_pref("property_lod_threshold", 0.65) or 0.65)
+        cur = float(self.history.get_ui_pref("property_lod_threshold", 0.45) or 0.45)
         val, ok = QtWidgets.QInputDialog.getDouble(
             self,
             "Property Zoom Threshold",

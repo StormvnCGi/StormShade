@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 import sys
 
-__version__ = "1.05"
+__version__ = "1.06"
 
 _SUBMODULES = (
     "novashade.qt_compat",

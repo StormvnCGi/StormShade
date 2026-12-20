@@ -156,6 +156,77 @@ class _DraggableMaterialList(QtWidgets.QListWidget):
         self._suppress_next_click: bool = False
         self._drag_badge_label = "Material"
         self._drag_badge_color = "#E05A66"
+        self._group_drop_resolver: Any = None
+        self._group_drop_handler: Any = None
+        self._hovered_group_widget: QtWidgets.QWidget | None = None
+        self._hovered_group_orig_qss: str = ""
+
+    def set_group_drop_callbacks(self, resolver: Any, handler: Any) -> None:
+        """Bind callbacks to resolve target group id under cursor and drop material(s) into it."""
+        self._group_drop_resolver = resolver
+        self._group_drop_handler = handler
+
+    def _clear_group_hover_highlight(self) -> None:
+        if self._hovered_group_widget is not None:
+            try:
+                self._hovered_group_widget.setStyleSheet(self._hovered_group_orig_qss)
+            except Exception:
+                pass
+            self._hovered_group_widget = None
+            self._hovered_group_orig_qss = ""
+
+    def _header_widget_for_group(self, gid: str) -> QtWidgets.QWidget | None:
+        for i in range(self.count()):
+            it = self.item(i)
+            if it is None:
+                continue
+            gdata = it.data(_GROUP_ROLE)
+            if isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] == "group" and str(gdata[1]) == gid:
+                return self.itemWidget(it)
+        return None
+
+    def can_accept_mmb_group_drop(self, src_node: str, global_pos: QtCore.QPoint) -> bool:
+        if not src_node or self._group_drop_resolver is None:
+            return False
+        vp_pos = self.viewport().mapFromGlobal(global_pos)
+        item = self.itemAt(vp_pos)
+        if item is None:
+            return False
+        return bool(self._group_drop_resolver(src_node, item) is not None)
+
+    def update_mmb_group_hover(self, global_pos: QtCore.QPoint) -> None:
+        if self._group_drop_resolver is None:
+            self._clear_group_hover_highlight()
+            return
+        vp_pos = self.viewport().mapFromGlobal(global_pos)
+        item = self.itemAt(vp_pos)
+        gid = self._group_drop_resolver(NodeMmbDragSession._src_node, item) if item is not None else None
+        hdr = self._header_widget_for_group(gid) if gid is not None else None
+        if hdr is self._hovered_group_widget:
+            return
+        self._clear_group_hover_highlight()
+        if hdr is not None:
+            self._hovered_group_widget = hdr
+            self._hovered_group_orig_qss = hdr.styleSheet()
+            hdr.setStyleSheet(
+                "background-color: #2F5C82; border: 2px solid #66C2FF; border-radius: 3px;"
+            )
+
+    def set_drop_hover(self, active: bool) -> None:
+        if not active:
+            self._clear_group_hover_highlight()
+
+    def handle_mmb_list_drop(self, src_node: str, global_pos: QtCore.QPoint) -> None:
+        self._clear_group_hover_highlight()
+        if not src_node or self._group_drop_resolver is None or self._group_drop_handler is None:
+            return
+        vp_pos = self.viewport().mapFromGlobal(global_pos)
+        item = self.itemAt(vp_pos)
+        if item is None:
+            return
+        gid = self._group_drop_resolver(src_node, item)
+        if gid is not None:
+            self._group_drop_handler(src_node, gid)
 
     def set_drag_badge(self, label: str, color: str) -> None:
         self._drag_badge_label = label
@@ -373,6 +444,7 @@ class MaterialPanel(QtWidgets.QWidget):
         self._list.customContextMenuRequested.connect(self._open_context_menu)
         self._list.itemClicked.connect(self._on_item_clicked)
         self._list.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self._list.set_group_drop_callbacks(self._resolve_drop_group_id, self._handle_group_drop)
         layout.addWidget(self._list, 1)
 
         self.reload_groups()
@@ -649,6 +721,34 @@ class MaterialPanel(QtWidgets.QWidget):
             item,
             _GroupHeaderWidget(name, count, collapsed, is_ungrouped=is_ungrouped, color_hex=color_hex),
         )
+
+    def _group_id_for_material(self, mat_name: str) -> str:
+        for g in self._groups_data:
+            if mat_name in (g.get("items") or []):
+                return str(g["id"])
+        return _UNGROUPED_ID
+
+    def _resolve_drop_group_id(self, src_node: str, target_item: QtWidgets.QListWidgetItem) -> str | None:
+        if self._active_category != "materials" or not self._groups_data or not src_node:
+            return None
+        if not any(m.get("name") == src_node for m in self._materials):
+            return None
+        gdata = target_item.data(_GROUP_ROLE)
+        if isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] == "group":
+            return str(gdata[1])
+        mat_name = target_item.data(QtCore.Qt.UserRole)
+        if mat_name:
+            return self._group_id_for_material(str(mat_name))
+        return None
+
+    def _handle_group_drop(self, src_node: str, gid: str) -> None:
+        sel = self.selected_materials()
+        targets = sel if (len(sel) > 1 and src_node in sel) else [src_node]
+        target_gid = None if gid == _UNGROUPED_ID else gid
+        # Skip no-op drop onto the exact same group
+        if all(self._group_id_for_material(n) == gid for n in targets):
+            return
+        self._move_materials_to_group(targets, target_gid)
 
     def _add_material_row(self, mat: dict[str, Any], prev_sel: set[str], indent: bool = False) -> None:
         entry = self._catalog.get_entry(mat["node_type"])
