@@ -1246,15 +1246,12 @@ class _RampEditorWidget(QtWidgets.QFrame):
         if cur is None:
             return
         c = cur["color"]
-        dlg = QtWidgets.QColorDialog(QtGui.QColor.fromRgbF(c[0], c[1], c[2]), self)
-        dlg.setWindowTitle(f"{self.node_name} Stop Color")
-        if exec_dialog(dlg):
-            chosen = dlg.currentColor()
-            rgb = [chosen.redF(), chosen.greenF(), chosen.blueF()]
+
+        def _on_stop_live(new_rgb: list[float]) -> None:
             maya_bridge.set_color_ramp_entry(
                 self.node_name,
                 idx,
-                color=rgb,
+                color=new_rgb,
                 attr=self._attr,
                 pos_attr=self._pos_attr,
                 col_attr=self._col_attr,
@@ -1262,6 +1259,16 @@ class _RampEditorWidget(QtWidgets.QFrame):
             )
             self.reload()
             self.ramp_changed.emit(self.node_name)
+
+        from .color_picker import open_live_color_popup
+
+        open_live_color_popup(
+            (float(c[0]), float(c[1]), float(c[2])),
+            _on_stop_live,
+            title=f"{self.node_name} Stop Color",
+            anchor_pos=QtGui.QCursor.pos(),
+            parent=self,
+        )
 
     def _delete_selected_stop(self) -> None:
         if maya_bridge.remove_color_ramp_entry(self.node_name, self._canvas.selected_idx, attr=self._attr):
@@ -3538,17 +3545,30 @@ class QuickInspectorPanel(QtWidgets.QWidget):
                 self._apply_value(node, attr, new_rgb, emit_target)
 
             def on_pick() -> None:
-                dlg = QtWidgets.QColorDialog(col_state["qcol"], self)
-                dlg.setWindowTitle(f"{node}.{attr}")
-                if exec_dialog(dlg):
-                    chosen = dlg.currentColor()
-                    new_rgb = [chosen.redF(), chosen.greenF(), chosen.blueF()]
+                cur_c = col_state["qcol"]
+
+                def _on_live_rgb(new_rgb: list[float]) -> None:
+                    chosen = QtGui.QColor.fromRgbF(
+                        max(0.0, min(1.0, new_rgb[0])),
+                        max(0.0, min(1.0, new_rgb[1])),
+                        max(0.0, min(1.0, new_rgb[2])),
+                    )
                     col_state["qcol"] = chosen
                     sync_swatch(new_rgb)
                     val_slider.blockSignals(True)
-                    val_slider.setValue(int(round(max(new_rgb) * 1000)))
+                    val_slider.setValue(int(round(min(1.0, max(new_rgb)) * 1000)))
                     val_slider.blockSignals(False)
                     self._apply_value(node, attr, new_rgb, emit_target)
+
+                from .color_picker import open_live_color_popup
+
+                open_live_color_popup(
+                    (cur_c.redF(), cur_c.greenF(), cur_c.blueF()),
+                    _on_live_rgb,
+                    title=f"{node}.{attr}",
+                    anchor_pos=swatch_btn.mapToGlobal(QtCore.QPoint(0, 0)),
+                    parent=self,
+                )
 
             val_slider.valueChanged.connect(on_val_slide)
             swatch_btn.clicked.connect(on_pick)
@@ -3794,6 +3814,20 @@ class QuickInspectorPanel(QtWidgets.QWidget):
 
     def _apply_value(self, node: str, attr: str, val: Any, emit_target: str) -> None:
         if maya_bridge.set_plug_value(node, attr, val):
+            if attr == "preset":
+                try:
+                    pval = int(val)
+                except (TypeError, ValueError):
+                    pval = -1
+                if pval >= 0 and maya_bridge.trigger_node_preset_callback(node):
+                    if self._preview_sphere is not None and self._preview_sphere.isVisible():
+                        self._refresh_sphere_preview(node)
+                    self.plug_changed.emit(emit_target)
+                    QtCore.QTimer.singleShot(
+                        0,
+                        lambda n=node: self.inspect_node(n, force=True) if n == self._current_node else None,
+                    )
+                    return
             if node == self._current_node and attr in self._cond_rows:
                 try:
                     ival = int(val)

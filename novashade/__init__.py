@@ -5,12 +5,13 @@ from __future__ import annotations
 import importlib
 import sys
 
-__version__ = "1.062"
+__version__ = "1.063"
 
 _SUBMODULES = (
     "novashade.qt_compat",
     "novashade.theme",
     "novashade.icons",
+    "novashade.color_picker",
     "novashade.history",
     "novashade.updater",
     "novashade.ae_template",
