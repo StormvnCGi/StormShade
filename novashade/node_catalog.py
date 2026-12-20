@@ -191,6 +191,18 @@ SMART_PORTS: dict[str, dict[str, list[str]]] = {
         "in": ["repeatUV", "offset", "rotateUV"],
         "out": ["outUV"],
     },
+    "place3dTexture": {
+        "in": [],
+        "out": ["worldInverseMatrix"],
+    },
+    "projection": {
+        "in": ["image", "projType", "placementMatrix", "uAngle", "vAngle", "defaultColor"],
+        "out": ["outColor", "outAlpha"],
+    },
+    "stencil": {
+        "in": ["image", "mask", "uvCoord", "edgeBlend", "defaultColor"],
+        "out": ["outColor", "outAlpha"],
+    },
     "ramp": {
         "in": ["uvCoord", "colorGain", "colorOffset"],
         "out": ["outColor", "outAlpha"],
@@ -868,10 +880,17 @@ class NodeCatalog:
 
             kind_lists = [
                 ("shader", cmds.listNodeTypes("shader") or []),
+                ("shader", cmds.listNodeTypes("rendernode/arnold/legacy") or []),
                 ("texture", cmds.listNodeTypes("texture") or []),
                 ("utility", cmds.listNodeTypes("utility") or []),
                 ("utility", cmds.listNodeTypes("rendernode/redshift/shader/utility") or []),
+                ("utility", cmds.listNodeTypes("rendernode/arnold/utility") or []),
+                ("utility", cmds.listNodeTypes("rendernode/arnold/imager") or []),
+                ("utility", cmds.listNodeTypes("rendernode/arnold/operator") or []),
+                ("utility", cmds.listNodeTypes("rendernode/vray/utility") or []),
                 ("light", cmds.listNodeTypes("light") or []),
+                ("light", cmds.listNodeTypes("rendernode/redshift/light") or []),
+                ("light", cmds.listNodeTypes("rendernode/vray/light") or []),
                 ("shadingEngine", ["shadingEngine"]),
             ]
         except Exception:
@@ -899,6 +918,24 @@ class NodeCatalog:
                     aliases=tuple(ALIASES.get(node_type, [])),
                 )
                 self._entries[node_type] = entry
+
+        # Built-in Hypershade-style projection & stencil macro presets
+        macro_presets = (
+            ("projection_file", "File as Projection", "Texture", "texture", "fp", ("file projection", "proj file", "projection file", "create as projection")),
+            ("projection_ramp", "Ramp as Projection", "Texture", "texture", "rp", ("ramp projection", "proj ramp", "projection ramp", "create as projection")),
+            ("stencil_file", "File as Stencil", "Texture", "texture", "fs", ("file stencil", "stencil file", "create as stencil")),
+            ("stencil_ramp", "Ramp as Stencil", "Texture", "texture", "rs", ("ramp stencil", "stencil ramp", "create as stencil")),
+        )
+        for m_type, m_label, m_cat, m_kind, m_acr, m_aliases in macro_presets:
+            self._entries[m_type] = NodeCatalogEntry(
+                node_type=m_type,
+                label=m_label,
+                category=m_cat,
+                maya_kind=m_kind,
+                is_redshift=False,
+                acronym=m_acr,
+                aliases=m_aliases,
+            )
 
     def get_entry(self, node_type: str) -> NodeCatalogEntry | None:
         return self._entries.get(node_type)

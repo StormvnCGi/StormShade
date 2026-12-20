@@ -12,6 +12,9 @@ def add_shelf_button() -> str:
     import maya.mel as mel
 
     pkg_root = os.path.dirname(os.path.abspath(__file__)).replace("\\", "/")
+    icon_path = f"{pkg_root}/novashade/stormshade_icon.png"
+    use_icon = icon_path if os.path.isfile(icon_path) else "render_lambert.png"
+    overlay_label = "" if os.path.isfile(icon_path) else "SHADE"
     command = (
         "import sys\n"
         f"p = r'{pkg_root}'\n"
@@ -32,7 +35,8 @@ def add_shelf_button() -> str:
                 btn,
                 edit=True,
                 label="StormShade",
-                imageOverlayLabel="SHADE",
+                image=use_icon,
+                imageOverlayLabel=overlay_label,
                 annotation="Launch StormShade (by Stormvn with AI)",
                 command=command,
             )
@@ -42,8 +46,8 @@ def add_shelf_button() -> str:
     cmds.shelfButton(
         parent=current_shelf,
         label="StormShade",
-        image="render_lambert.png",
-        imageOverlayLabel="SHADE",
+        image=use_icon,
+        imageOverlayLabel=overlay_label,
         annotation="Launch StormShade (by Stormvn with AI)",
         command=command,
         sourceType="python",

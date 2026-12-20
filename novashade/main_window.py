@@ -161,6 +161,15 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
             self.inspector_panel.inspect_node(node_name)
             if self.material_panel.isVisible():
                 self.material_panel.focus_node(node_name, switch_tab=False)
+            if node_name and maya_bridge._node_exists(node_name):
+                try:
+                    import maya.cmds as cmds
+
+                    if cmds.nodeType(node_name) == "place3dTexture" or maya_bridge._is_light_node(node_name):
+                        with self._monitor.suppress():
+                            maya_bridge.select_node_in_maya(node_name)
+                except Exception:
+                    pass
 
     def _on_current_tab_changed(self, index: int) -> None:
         if index < 0:
@@ -643,6 +652,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         m_help.addSeparator()
         self._act_check_updates = m_help.addAction("Check for Updates...")
         self._act_check_updates.triggered.connect(self._menu_check_updates)
+        m_help.addAction("Donate via PayPal...").triggered.connect(self._menu_show_donate)
         m_help.addSeparator()
         m_help.addAction("About StormShade...").triggered.connect(self._menu_show_about)
 
@@ -961,6 +971,38 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
             "• Drag & Drop Images — Auto-create File + Place2dTexture",
         )
 
+    def _menu_show_donate(self) -> None:
+        paypal_email = "stormvn.tqd@gmail.com"
+        paypal_url = "https://www.paypal.com/myaccount/transfer/homepage/pay"
+        msg = QtWidgets.QMessageBox(self)
+        msg.setWindowTitle("Donate via PayPal — StormShade")
+        msg.setIcon(QtWidgets.QMessageBox.Information)
+        msg.setTextFormat(QtCore.Qt.RichText)
+        msg.setText(
+            f"<b>Support StormShade Development</b><br><br>"
+            f"If StormShade helps speed up your workflow, you can buy me a coffee on <b>PayPal</b>:<br>"
+            f"<b>PayPal Account:</b> <code>{paypal_email}</code><br><br>"
+            f"<span style='color:#9AA5B1;'>Clicking <b>Open PayPal</b> copies the email automatically and opens Send Money in your browser — just paste with <b>Ctrl+V</b>.</span>"
+        )
+        open_btn = msg.addButton("Open PayPal", QtWidgets.QMessageBox.AcceptRole)
+        copy_btn = msg.addButton("Copy Email", QtWidgets.QMessageBox.ActionRole)
+        msg.addButton("Close", QtWidgets.QMessageBox.RejectRole)
+        exec_dlg = getattr(msg, "exec", None) or getattr(msg, "exec_", None)
+        if callable(exec_dlg):
+            exec_dlg()
+        clicked = msg.clickedButton()
+        if clicked is open_btn:
+            cb = QtWidgets.QApplication.clipboard()
+            if cb is not None:
+                cb.setText(paypal_email)
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl(paypal_url))
+            self.set_status(f"Opened PayPal and copied email: {paypal_email}")
+        elif clicked is copy_btn:
+            cb = QtWidgets.QApplication.clipboard()
+            if cb is not None:
+                cb.setText(paypal_email)
+            self.set_status(f"Copied PayPal email: {paypal_email}")
+
     def _menu_show_about(self) -> None:
         QtWidgets.QMessageBox.about(
             self,
@@ -969,7 +1011,8 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
             f"Version {__version__}<br><br>"
             f"Created by <b>Stormvn</b> with AI assistance.<br>"
             f"<i>Được tạo bởi <b>Stormvn</b> với sự giúp sức của AI.</i><br><br>"
-            f"Lightweight high-FPS shading editor for Autodesk Maya.",
+            f"Lightweight high-FPS shading editor for Autodesk Maya.<br><br>"
+            f"<b>Donate (PayPal):</b> <code>stormvn.tqd@gmail.com</code>",
         )
 
     def _menu_check_updates(self) -> None:

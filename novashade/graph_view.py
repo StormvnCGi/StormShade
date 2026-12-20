@@ -767,7 +767,111 @@ class GraphScene(QtWidgets.QGraphicsScene):
                 p.refresh_inline_state()
         self._assign_wire_lanes()
 
+    def _create_projection_or_stencil_macro(
+        self,
+        macro_type: str,
+        scene_pos: QtCore.QPointF,
+        auto_connect_from: PortItem | None = None,
+    ) -> NodeItem | None:
+        """Create Maya Hypershade-style File/Ramp as Projection (with place3dTexture) or Stencil."""
+        import maya.cmds as cmds
+
+        is_proj = macro_type.startswith("projection_")
+        tex_type = "file" if macro_type.endswith("_file") else "ramp"
+        wrap_type = "projection" if is_proj else "stencil"
+        label = f"{tex_type.title()} as {wrap_type.title()}"
+
+        with maya_bridge.suppress_scene_monitor(), maya_bridge.undo_chunk(f"Create {label}"):
+            tex_name, _ = maya_bridge.create_shading_node(tex_type, create_sg=False)
+            p2d_name = maya_bridge.attach_place2d_to_texture(tex_name)
+            wrap_name, _ = maya_bridge.create_shading_node(wrap_type, create_sg=False)
+            cmds.connectAttr(f"{tex_name}.outColor", f"{wrap_name}.image", force=True)
+            p3d_name = ""
+            if is_proj:
+                p3d_name = cmds.shadingNode("place3dTexture", asUtility=True)
+                cmds.connectAttr(f"{p3d_name}.worldInverseMatrix[0]", f"{wrap_name}.placementMatrix", force=True)
+
+        self.history.record_use(macro_type)
+
+        # Build NodeItems cleanly left-to-right
+        w_in, w_out = self.catalog.get_smart_ports(wrap_type, extra_inputs=("image", "placementMatrix") if is_proj else ("image",))
+        w_entry = self.catalog.get_entry(wrap_type)
+        w_item = NodeItem(
+            wrap_name,
+            wrap_type,
+            w_entry.category if w_entry else "Utility",
+            w_in,
+            w_out,
+            display_mode=self.default_display_mode,
+            connected_in={"image", "placementMatrix"} if is_proj else {"image"},
+        )
+        w_item.setPos(scene_pos)
+        self.addItem(w_item)
+        self.nodes[wrap_name] = w_item
+
+        t_in, t_out = self.catalog.get_smart_ports(tex_type, extra_inputs=("uvCoord",))
+        t_entry = self.catalog.get_entry(tex_type)
+        t_item = NodeItem(
+            tex_name,
+            tex_type,
+            t_entry.category if t_entry else "Texture",
+            t_in,
+            t_out,
+            display_mode=self.default_display_mode,
+            connected_in={"uvCoord"} if p2d_name else None,
+            connected_out={"outColor"},
+        )
+        t_item.setPos(scene_pos.x() - 310.0, scene_pos.y())
+        self.addItem(t_item)
+        self.nodes[tex_name] = t_item
+        self._connect_items_wire_only(t_item, "outColor", w_item, "image")
+
+        if p2d_name and not self.hide_place2d and p2d_name not in self.nodes:
+            p_in, p_out = self.catalog.get_smart_ports("place2dTexture")
+            p_entry = self.catalog.get_entry("place2dTexture")
+            p_item = NodeItem(
+                p2d_name,
+                "place2dTexture",
+                p_entry.category if p_entry else "Utility",
+                p_in,
+                p_out,
+                display_mode=self.default_display_mode,
+                connected_out={"outUV"},
+            )
+            p_item.setPos(scene_pos.x() - 620.0, scene_pos.y())
+            self.addItem(p_item)
+            self.nodes[p2d_name] = p_item
+            self._connect_items_wire_only(p_item, "outUV", t_item, "uvCoord")
+
+        if p3d_name and p3d_name not in self.nodes:
+            p3_in, p3_out = self.catalog.get_smart_ports("place3dTexture", extra_outputs=("worldInverseMatrix",))
+            p3_entry = self.catalog.get_entry("place3dTexture")
+            p3_item = NodeItem(
+                p3d_name,
+                "place3dTexture",
+                p3_entry.category if p3_entry else "Utility",
+                p3_in,
+                p3_out,
+                display_mode=self.default_display_mode,
+                connected_out={"worldInverseMatrix"},
+            )
+            p3_item.setPos(scene_pos.x() - 310.0, scene_pos.y() + 190.0)
+            self.addItem(p3_item)
+            self.nodes[p3d_name] = p3_item
+            self._connect_items_wire_only(p3_item, "worldInverseMatrix", w_item, "placementMatrix")
+
+        if auto_connect_from is not None:
+            self._auto_connect_new_node(auto_connect_from, w_item)
+
+        self.clearSelection()
+        w_item.setSelected(True)
+        self.status_message.emit(f"Created {label}: {wrap_name}")
+        self.graph_mutated.emit()
+        return w_item
+
     def add_node_at(self, node_type: str, scene_pos: QtCore.QPointF, auto_connect_from: PortItem | None = None) -> NodeItem | None:
+        if node_type in ("projection_file", "projection_ramp", "stencil_file", "stencil_ramp"):
+            return self._create_projection_or_stencil_macro(node_type, scene_pos, auto_connect_from=auto_connect_from)
         is_shader = (self.catalog.get_entry(node_type) and self.catalog.get_entry(node_type).maya_kind == "shader")
         needs_p2d = node_type in maya_bridge.TEXTURE_2D_WITH_PLACE2D
 

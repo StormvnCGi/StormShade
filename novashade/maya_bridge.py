@@ -126,7 +126,7 @@ def _should_ignore_node(name: str) -> bool:
     if ntype in IGNORED_NODE_TYPES:
         return True
     if _is_dag_node(name):
-        if _is_light_node(name):
+        if _is_light_node(name) or ntype == "place3dTexture":
             return False
         return True
     return False

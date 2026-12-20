@@ -133,3 +133,9 @@ novashade.launch()
 
 ## Full Bilingual Guide
 See **[INSTALL_GUIDE.md](INSTALL_GUIDE.md)** for complete **Tiếng Việt** and **English** instructions.
+
+---
+
+## Donate via PayPal
+If you find **StormShade** helpful in your Maya workflow, you can support ongoing development via **PayPal**:
+- **PayPal:** `stormvn.tqd@gmail.com`
