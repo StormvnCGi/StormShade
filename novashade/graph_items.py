@@ -535,18 +535,11 @@ class PortItem:
             painter.drawText(self._text_rect, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter, self._elided_label)
 
     def _open_color_picker(self) -> None:
-        init_color = QtGui.QColor(180, 180, 180)
+        r, g, b = 0.706, 0.706, 0.706
         if isinstance(self._inline_value, (list, tuple)) and len(self._inline_value) >= 3:
-            init_color = QtGui.QColor.fromRgbF(
-                max(0.0, min(1.0, float(self._inline_value[0]))),
-                max(0.0, min(1.0, float(self._inline_value[1]))),
-                max(0.0, min(1.0, float(self._inline_value[2]))),
-            )
-        dlg = QtWidgets.QColorDialog(init_color)
-        dlg.setWindowTitle(f"{self.node_item.node_name}.{self.name}")
-        if exec_dialog(dlg):
-            chosen = dlg.currentColor()
-            rgb = [chosen.redF(), chosen.greenF(), chosen.blueF()]
+            r, g, b = float(self._inline_value[0]), float(self._inline_value[1]), float(self._inline_value[2])
+
+        def _on_live_inline(rgb: list[float]) -> None:
             maya_bridge.set_plug_value(self.node_item.node_name, self.name, rgb)
             self._inline_value = rgb
             self._rebuild_paint_cache()
@@ -554,6 +547,15 @@ class PortItem:
             scene = self.node_item.scene()
             if scene is not None and hasattr(scene, "notify_plug_edited"):
                 scene.notify_plug_edited(self.node_item.node_name)
+
+        from .color_picker import open_live_color_popup
+
+        open_live_color_popup(
+            (r, g, b),
+            _on_live_inline,
+            title=f"{self.node_item.node_name}.{self.name}",
+            anchor_pos=QtGui.QCursor.pos(),
+        )
 
 
 class WireItem(QtWidgets.QGraphicsPathItem):

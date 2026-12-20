@@ -1802,6 +1802,55 @@ def open_expression_editor(node: str, attr: str) -> bool:
         return False
 
 
+def open_maya_color_editor(r: float, g: float, b: float) -> list[float] | None:
+    """Open Maya's native colorEditor (with color wheel, history, and Rendering Space) and return [r, g, b] or None."""
+    import maya.cmds as cmds
+
+    try:
+        rr = max(0.0, float(r))
+        gg = max(0.0, float(g))
+        bb = max(0.0, float(b))
+        cmds.colorEditor(rgbValue=(rr, gg, bb))
+        if cmds.colorEditor(query=True, result=True):
+            vals = cmds.colorEditor(query=True, rgb=True)
+            if isinstance(vals, (list, tuple)) and len(vals) >= 3:
+                return [float(vals[0]), float(vals[1]), float(vals[2])]
+    except Exception:
+        pass
+    return None
+
+
+def trigger_node_preset_callback(node_name: str) -> bool:
+    """Invoke renderer AE preset callback (e.g. RedshiftMaterial_preset_onChange) after setting .preset."""
+    import maya.cmds as cmds
+    import maya.mel as mel
+
+    if not _node_exists(node_name):
+        return False
+    try:
+        ntype = cmds.nodeType(node_name)
+    except Exception:
+        return False
+    proc = f"{ntype}_preset_onChange"
+    try:
+        exists_info = str(mel.eval(f'whatIs "{proc}"') or "")
+        if exists_info == "Unknown":
+            tpl = f"AE{ntype}Template.mel"
+            try:
+                mel.eval(f'source "{tpl}";')
+            except Exception:
+                return False
+            exists_info = str(mel.eval(f'whatIs "{proc}"') or "")
+            if exists_info == "Unknown":
+                return False
+        safe_name = node_name.replace("\\", "\\\\").replace('"', '\\"')
+        with suppress_scene_monitor(), undo_chunk(f"Apply {ntype} Preset"):
+            mel.eval(f'{proc} "{safe_name}";')
+        return True
+    except Exception:
+        return False
+
+
 def get_user_preset_dir(node_type: str) -> str:
     import maya.cmds as cmds
 

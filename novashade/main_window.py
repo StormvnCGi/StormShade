@@ -648,6 +648,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
 
         # 9. Help
         m_help = mb.addMenu("Help")
+        self._help_menu_action = m_help.menuAction()
         m_help.addAction("Keyboard Shortcuts && Guide...").triggered.connect(self._menu_show_shortcuts)
         m_help.addSeparator()
         self._act_check_updates = m_help.addAction("Check for Updates...")
@@ -655,6 +656,16 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         m_help.addAction("Donate via PayPal...").triggered.connect(self._menu_show_donate)
         m_help.addSeparator()
         m_help.addAction("About StormShade...").triggered.connect(self._menu_show_about)
+
+        # Unread-style red dot badge on the Help menu when a new update is available
+        self._help_update_dot = QtWidgets.QLabel(mb)
+        self._help_update_dot.setFixedSize(9, 9)
+        self._help_update_dot.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
+        self._help_update_dot.setStyleSheet(
+            "background-color: #FF4D4F; border: 1.5px solid #2B2B2B; border-radius: 4px;"
+        )
+        self._help_update_dot.hide()
+        self._update_dot_icon = self._make_update_dot_icon()
 
     def _active_graph_seeds(self) -> list[str]:
         sel_graph = [it.node_name for it in self.graph_scene.selectedItems() if isinstance(it, NodeItem)]
@@ -1058,18 +1069,87 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         self._bg_update_worker = worker
         worker.start()
 
+    @staticmethod
+    def _make_update_dot_icon() -> QtGui.QIcon:
+        pix = QtGui.QPixmap(12, 12)
+        pix.fill(QtCore.Qt.transparent)
+        p = QtGui.QPainter(pix)
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        p.setBrush(QtGui.QColor("#FF4D4F"))
+        p.setPen(QtGui.QPen(QtGui.QColor("#2B2B2B"), 1.0))
+        p.drawEllipse(QtCore.QRectF(2.0, 2.0, 8.0, 8.0))
+        p.end()
+        return QtGui.QIcon(pix)
+
+    def _find_help_menu_and_action(self) -> tuple[QtWidgets.QMenu | None, QAction | None]:
+        for act in self.menuBar().actions():
+            if shiboken.isValid(act) and act.text() == "Help":
+                return act.menu(), act
+        return None, None
+
+    def _find_check_updates_action(self) -> QAction | None:
+        m_help, _ = self._find_help_menu_and_action()
+        if m_help is None or not shiboken.isValid(m_help):
+            return None
+        for act in m_help.actions():
+            if shiboken.isValid(act) and act.text().startswith("Check for Updates"):
+                return act
+        return None
+
+    def _position_help_update_dot(self) -> None:
+        dot = getattr(self, "_help_update_dot", None)
+        if dot is None or not shiboken.isValid(dot):
+            return
+        _m_help, act = self._find_help_menu_and_action()
+        if act is None or not shiboken.isValid(act):
+            return
+        mb = self.menuBar()
+        rect = mb.actionGeometry(act)
+        if rect.isValid() and not rect.isNull():
+            x = rect.right() - 7
+            y = rect.top() + 3
+            dot.move(max(0, x), max(0, y))
+            dot.raise_()
+
+    def _set_update_badge_visible(self, visible: bool, latest_version: str = "") -> None:
+        dot = getattr(self, "_help_update_dot", None)
+        if dot is not None and shiboken.isValid(dot):
+            if visible:
+                self._position_help_update_dot()
+                dot.show()
+                dot.raise_()
+                if latest_version:
+                    dot.setToolTip(f"Update available: v{latest_version}")
+            else:
+                dot.hide()
+        act_upd = self._find_check_updates_action()
+        if act_upd is not None and shiboken.isValid(act_upd):
+            if visible and latest_version:
+                act_upd.setIcon(self._update_dot_icon)
+                act_upd.setText(f"Check for Updates... (v{latest_version} available)")
+            else:
+                act_upd.setIcon(QtGui.QIcon())
+                act_upd.setText("Check for Updates...")
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "_help_update_dot") and self._help_update_dot.isVisible():
+            self._position_help_update_dot()
+
     def _on_background_update_checked(self, info: updater.UpdateInfo) -> None:
         self._bg_update_worker = None
         if self._cleaned_up or not shiboken.isValid(self):
             return
         if info.has_update:
             self._pending_update_info = info
-            self._act_check_updates.setText(f"Check for Updates... (v{info.latest_version} available)")
+            self._set_update_badge_visible(True, info.latest_version)
             self._update_btn.setText(f"Update v{info.latest_version}")
             self._update_btn.setToolTip(
                 f"StormShade v{info.latest_version} is available — click to view changelog and update"
             )
             self._update_btn.setVisible(True)
+        else:
+            self._set_update_badge_visible(False)
 
     def _build_status_bar(self) -> None:
         sb = self.statusBar()
