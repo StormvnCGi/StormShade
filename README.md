@@ -7,6 +7,20 @@ A lightweight, high-FPS, standalone Hypershade replacement for **Autodesk Maya 2
 <img width="2214" height="1093" alt="StormShade Full Interface" src="https://github.com/user-attachments/assets/f76760ba-7ec7-458a-9dd1-d5c60ccbbbb5" />
 
 ---
+## StormShade v1.04
+
+### What's New
+- Fixed intermittent selection marquee flickering when dragging inside the graph
+- Fixed Ctrl+RMB knife-cut (and Alt+RMB zoom) accidentally opening the context menu
+- Added collapsible Cinema 4D-style Material Groups/Folders in the Scene Materials sidebar (saved per Maya scene)
+- Added user-adjustable Options -> Property Zoom Threshold to keep node properties visible when zoomed out
+
+### How to Install / Update
+- **Already on v1.02+?** Open **`Help → Check for Updates...`** inside StormShade and click **`Update Now`**.
+- **New install:** Download **`StormShade_v1.04.zip`**, extract to any permanent writable folder, and drag-and-drop **`install_to_maya.py`** into the Maya Viewport.
+
+
+**Full Changelog**: https://github.com/StormvnCGi/StormShade/compare/v1.03...v1.04
 
 ## What's New in v1.03
 - **Multi-Select Material Browser & Independent Graph Editor:** Select multiple materials (`Ctrl+Click` / `Shift+Click`) without overwriting your active graph. Single-click selects only; **double-click** opens any material directly in a **new tab**.
