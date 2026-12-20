@@ -1,4 +1,6 @@
 # StormShade — Modern Shader Graph for Maya (Redshift Edition)
+<img width="2557" height="1389" alt="image" src="https://github.com/user-attachments/assets/46161a92-e464-4a03-ad43-f64de875231f" />
+
 
 A lightweight, high-FPS, standalone Hypershade replacement for **Autodesk Maya 2022–2026** (`PySide6` / `PySide2` + `OpenMaya 2.0`), built by **Stormvn** with **Redshift** as the default workflow — zero external dependencies, zero AEtemplate lag, and **1-click online auto-updates**.
 
