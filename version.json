@@ -1,6 +1,6 @@
 {
-  "version": "1.04",
-  "changelog": "- Fixed intermittent selection marquee flickering when dragging inside the graph\n- Fixed Ctrl+RMB knife-cut (and Alt+RMB zoom) accidentally opening the context menu\n- Added collapsible Cinema 4D-style Material Groups/Folders in the Scene Materials sidebar (saved per Maya scene)\n- Added user-adjustable Options -> Property Zoom Threshold to keep node properties visible when zoomed out",
+  "version": "1.05",
+  "changelog": "- Lowered minimum graph zoom (0.15x -> 0.04x), fixed zoom-in deadlock after framing very large multi-material networks, and dynamically expanded canvas sceneRect\n- Added Maya Hypershade-style radial Marking Menu on Right-Click (press-hold-flick-release OR quick click), with smooth anchor dot/drag stroke and zero-lag inline submenus\n- Added quick radial shortcuts on nodes (Assign Material to Selection, Select Objects with Material, Refresh Swatch, Solo/Unsolo, Remove from Graph) and on empty canvas (Create Node, Select All, Auto Layout, New Material, Frame All/Selected, Create Backdrop)\n- Added Material Group submenu directly inside the Graph Editor node marking menu (create new group, move to existing group, remove from group; auto-resolves shadingEngine to its surface shader)\n- Added custom Material Group colors in the sidebar (presets, Custom Color picker, Reset Color) saved per Maya scene in fileInfo\n- Added smart non-intrusive Graph-to-Sidebar selection sync: never jumps tabs automatically, and highlights + scrolls to the selected graph node when switching to Mat, Tex, Util, SG, or Light tabs",
   "download_url": "",
   "sha256": ""
 }

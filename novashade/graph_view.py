@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import time
 from collections import defaultdict, deque
 from typing import Any
 
@@ -31,9 +32,13 @@ from .graph_items import (
     WireItem,
 )
 from .history import NodeHistoryManager
+from .marking_menu import MarkingMenuItem, MayaMarkingMenu
 from .node_catalog import NodeCatalog, port_compatibility_tier
 from .port_picker import OtherAttrPickerPopup, PortPickerPopup
 from .tab_search import TabSearchPopup
+
+MIN_ZOOM = 0.04
+MAX_ZOOM = 2.5
 
 
 class GraphScene(QtWidgets.QGraphicsScene):
@@ -87,6 +92,21 @@ class GraphScene(QtWidgets.QGraphicsScene):
 
         self.setSceneRect(-8000, -8000, 16000, 16000)
         self.selectionChanged.connect(self._on_selection_changed)
+
+    def ensure_scene_rect_for_items(self, margin: float = 2500.0) -> None:
+        """Dynamically expand sceneRect so very large graphs can pan and frame freely."""
+        items = list(self.nodes.values()) + list(self.backdrops)
+        if not items:
+            return
+        bounds = items[0].sceneBoundingRect()
+        for it in items[1:]:
+            bounds = bounds.united(it.sceneBoundingRect())
+        needed = bounds.adjusted(-margin, -margin, margin, margin)
+        base = QtCore.QRectF(-8000, -8000, 16000, 16000)
+        target = base.united(needed)
+        cur = self.sceneRect()
+        if not cur.contains(needed):
+            self.setSceneRect(cur.united(target))
 
     def _emit_deferred_selection(self) -> None:
         if self._inspector_deferred:
@@ -2402,6 +2422,7 @@ class GraphScene(QtWidgets.QGraphicsScene):
                 ex += bd._width + 36.0
 
         self._assign_wire_lanes()
+        self.ensure_scene_rect_for_items()
         self.persist_layout_to_maya()
         self.status_message.emit("Auto-arranged graph")
 
@@ -2518,6 +2539,10 @@ class GraphView(QtWidgets.QGraphicsView):
         self._lmb_drag_start_pos = QtCore.QPointF()
         self._find_matches: list[Any] = []
         self._find_index: int = -1
+        self._mat_groups_getter: Any = None
+        self._mat_group_creator: Any = None
+        self._mat_group_mover: Any = None
+        self._rmb_menu: MayaMarkingMenu | None = None
 
         if QtGui.QPixmapCache.cacheLimit() < 131072:
             QtGui.QPixmapCache.setCacheLimit(131072)  # 128 MB for cached node cards
@@ -2566,6 +2591,11 @@ class GraphView(QtWidgets.QGraphicsView):
         self._zoom_settle_timer.setSingleShot(True)
         self._zoom_settle_timer.setInterval(110)
         self._zoom_settle_timer.timeout.connect(self._on_zoom_settled)
+
+    def set_material_group_callbacks(self, get_groups=None, create_group=None, move_to_group=None) -> None:
+        self._mat_groups_getter = get_groups
+        self._mat_group_creator = create_group
+        self._mat_group_mover = move_to_group
 
     def _on_zoom_settled(self) -> None:
         if not shiboken.isValid(self):
@@ -2754,6 +2784,7 @@ class GraphView(QtWidgets.QGraphicsView):
             self.centerOn(0, 0)
             return
 
+        self._scene.ensure_scene_rect_for_items()
         rect = items[0].sceneBoundingRect()
         for it in items[1:]:
             rect = rect.united(it.sceneBoundingRect())
@@ -2761,11 +2792,12 @@ class GraphView(QtWidgets.QGraphicsView):
         self.setTransformationAnchor(QtWidgets.QGraphicsView.AnchorViewCenter)
         self.fitInView(rect, QtCore.Qt.KeepAspectRatio)
         t = self.transform()
-        self._zoom = t.m11()
-        if self._zoom > 1.0:
-            factor = 1.0 / self._zoom
+        raw_zoom = t.m11()
+        clamped_zoom = max(MIN_ZOOM, min(1.0, raw_zoom))
+        if abs(clamped_zoom - raw_zoom) > 1e-5 and raw_zoom > 0:
+            factor = clamped_zoom / raw_zoom
             self.scale(factor, factor)
-            self._zoom = 1.0
+        self._zoom = clamped_zoom
         self.centerOn(rect.center())
         self.setTransformationAnchor(QtWidgets.QGraphicsView.AnchorUnderMouse)
 
@@ -2798,7 +2830,7 @@ class GraphView(QtWidgets.QGraphicsView):
 
     def restore_view_state(self, zoom: float, cx: float, cy: float) -> None:
         """Restore exact zoom scale and centered scene position."""
-        z = max(0.15, min(2.5, float(zoom)))
+        z = max(MIN_ZOOM, min(MAX_ZOOM, float(zoom)))
         self._zoom = z
         self.setTransform(QtGui.QTransform.fromScale(z, z))
         self.centerOn(float(cx), float(cy))
@@ -2806,6 +2838,10 @@ class GraphView(QtWidgets.QGraphicsView):
     def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
         key = event.key()
         mods = event.modifiers()
+        if key == QtCore.Qt.Key_Escape and self._rmb_menu is not None:
+            self._close_rmb_menu()
+            event.accept()
+            return
         if key == QtCore.Qt.Key_Escape and NodeMmbDragSession.is_active():
             NodeMmbDragSession.cancel()
             self._mmb_drag_node = None
@@ -2934,18 +2970,25 @@ class GraphView(QtWidgets.QGraphicsView):
         if delta == 0:
             return
         factor = 1.15 if delta > 0 else 1.0 / 1.15
-        new_zoom = self._zoom * factor
-        if new_zoom < 0.15 or new_zoom > 2.5:
+        if self._zoom <= 0.0:
+            self._zoom = MIN_ZOOM
+        target_zoom = max(MIN_ZOOM, min(MAX_ZOOM, self._zoom * factor))
+        scale_factor = target_zoom / self._zoom
+        if abs(scale_factor - 1.0) < 1e-5:
             return
         self._scene._interactive_zooming = True
         self._zoom_settle_timer.start()
-        self._zoom = new_zoom
-        self.scale(factor, factor)
+        self._zoom = target_zoom
+        self.scale(scale_factor, scale_factor)
         if self._scene.is_wiring():
             self._scene.update_wire_drag(self.mapToScene(event_pos(event)))
 
     def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
         self.close_search_popup()
+        if self._rmb_menu is not None and event.button() == QtCore.Qt.LeftButton:
+            self._close_rmb_menu()
+            event.accept()
+            return
         pos = event_pos(event)
         mods = event.modifiers()
 
@@ -3011,16 +3054,27 @@ class GraphView(QtWidgets.QGraphicsView):
                 event.accept()
                 return
 
-        # Preserve marquee selection when right-clicking canvas or selected items
+        # Preserve marquee selection when right-clicking canvas or selected items,
+        # and open Maya Hypershade-style radial Marking Menu.
         if event.button() == QtCore.Qt.RightButton and not (mods & (QtCore.Qt.AltModifier | QtCore.Qt.ControlModifier)):
             item = self.itemAt(pos)
             has_selected_nodes = any(isinstance(it, NodeItem) for it in self._scene.selectedItems())
-            if item is None or item.isSelected() or (isinstance(item, BackdropItem) and has_selected_nodes):
-                event.accept()
-                return
-            if isinstance(item, (NodeItem, BackdropItem)):
-                self._scene.clearSelection()
-                item.setSelected(True)
+            if not (item is None or item.isSelected() or (isinstance(item, BackdropItem) and has_selected_nodes)):
+                if isinstance(item, (NodeItem, BackdropItem)):
+                    self._scene.clearSelection()
+                    item.setSelected(True)
+            self._close_rmb_menu()
+            global_pos = (
+                event.globalPosition().toPoint()
+                if hasattr(event, "globalPosition")
+                else event.globalPos()
+            )
+            radial, list_items = self._build_marking_menu_spec(pos, global_pos)
+            mm = MayaMarkingMenu(radial, list_items, global_pos, parent=self)
+            mm.closed.connect(lambda m=mm: self._on_rmb_menu_hidden(m))
+            self._rmb_menu = mm
+            self._suppress_context_menu = True
+            mm.show_menu()
             event.accept()
             return
 
@@ -3049,6 +3103,11 @@ class GraphView(QtWidgets.QGraphicsView):
 
     def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
         pos = event_pos(event)
+        if self._rmb_menu is not None and self._rmb_menu.isVisible():
+            gp = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else event.globalPos()
+            self._rmb_menu.update_cursor(gp)
+            event.accept()
+            return
         if NodeMmbDragSession.is_active():
             if not (event.buttons() & QtCore.Qt.MiddleButton):
                 NodeMmbDragSession.finish(QtGui.QCursor.pos())
@@ -3103,11 +3162,14 @@ class GraphView(QtWidgets.QGraphicsView):
         if self._zooming:
             delta = pos.y() - self._last_mouse_pos.y()
             self._last_mouse_pos = pos
-            factor = 1.0 - delta * 0.006
-            new_zoom = self._zoom * factor
-            if 0.15 <= new_zoom <= 2.5:
-                self._zoom = new_zoom
-                self.scale(factor, factor)
+            factor = max(0.2, 1.0 - delta * 0.006)
+            if self._zoom <= 0.0:
+                self._zoom = MIN_ZOOM
+            target_zoom = max(MIN_ZOOM, min(MAX_ZOOM, self._zoom * factor))
+            scale_factor = target_zoom / self._zoom
+            if abs(scale_factor - 1.0) > 1e-5:
+                self._zoom = target_zoom
+                self.scale(scale_factor, scale_factor)
             if self._scene.is_wiring():
                 self._scene.update_wire_drag(self.mapToScene(pos))
             event.accept()
@@ -3127,6 +3189,15 @@ class GraphView(QtWidgets.QGraphicsView):
 
     def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:
         pos = event_pos(event)
+        if self._rmb_menu is not None and event.button() == QtCore.Qt.RightButton:
+            gpos = (
+                event.globalPosition().toPoint()
+                if hasattr(event, "globalPosition")
+                else event.globalPos()
+            )
+            self._rmb_menu.handle_rmb_release(gpos)
+            event.accept()
+            return
         if NodeMmbDragSession.is_active():
             NodeMmbDragSession.finish(QtGui.QCursor.pos())
             self._mmb_drag_node = None
@@ -3209,14 +3280,255 @@ class GraphView(QtWidgets.QGraphicsView):
             self._lmb_item_deferred = False
             self._scene.set_inspector_deferred(False)
 
+    def _on_rmb_menu_hidden(self, menu: Any) -> None:
+        if self._rmb_menu is menu:
+            self._rmb_menu = None
+
+    def _close_rmb_menu(self) -> None:
+        if self._rmb_menu is not None:
+            m = self._rmb_menu
+            self._rmb_menu = None
+            try:
+                if shiboken.isValid(m):
+                    m.close_menu()
+            except Exception:
+                pass
+
+    def _select_all_nodes(self) -> None:
+        self._scene.set_selection_deferred(True)
+        for n in self._scene.nodes.values():
+            n.setSelected(True)
+        self._scene.set_selection_deferred(False)
+
+    def _build_marking_menu_spec(
+        self,
+        view_pos: QtCore.QPoint,
+        global_pos: QtCore.QPoint,
+    ) -> tuple[dict[str, MarkingMenuItem], list[MarkingMenuItem]]:
+        scene_pos = self.mapToScene(view_pos)
+        item = self.itemAt(view_pos)
+        sel_nodes = [it for it in self._scene.selectedItems() if isinstance(it, NodeItem)]
+        node_item = item if isinstance(item, NodeItem) else None
+        backdrop_item = item if isinstance(item, BackdropItem) else None
+
+        radial: dict[str, MarkingMenuItem] = {}
+        list_items: list[MarkingMenuItem] = []
+
+        if isinstance(node_item, NodeItem):
+            target_for_bd = sel_nodes if (node_item in sel_nodes and len(sel_nodes) > 0) else [node_item]
+            solo_label = "Unsolo Node (S)" if node_item.is_solo else "Solo / Preview Node (S)"
+            radial["N"] = MarkingMenuItem(
+                "Assign Material to Selection",
+                lambda n=node_item.node_name: maya_bridge.assign_material_to_selection(n),
+            )
+            radial["E"] = MarkingMenuItem(
+                "Select Objects with Material",
+                lambda n=node_item.node_name: maya_bridge.select_objects_with_material(n),
+            )
+            radial["W"] = MarkingMenuItem(
+                "Refresh Swatch",
+                lambda ni=node_item: ni.refresh_thumbnail(force_reload=True),
+            )
+            radial["SW"] = MarkingMenuItem(
+                solo_label,
+                lambda n=node_item.node_name: self._scene.solo_requested.emit(n),
+            )
+            radial["SE"] = MarkingMenuItem(
+                "Remove from Graph",
+                self._scene.remove_selected_from_graph,
+            )
+
+            # Vertical list below radial buttons
+            if (
+                self._mat_groups_getter is not None
+                and self._mat_group_creator is not None
+                and self._mat_group_mover is not None
+            ):
+                mat_targets: list[str] = []
+                seen_mats: set[str] = set()
+                for n_it in target_for_bd:
+                    resolved = maya_bridge.resolve_material_for_node(n_it.node_name)
+                    if resolved and resolved not in seen_mats:
+                        seen_mats.add(resolved)
+                        mat_targets.append(resolved)
+                if mat_targets:
+                    grp_sub: list[MarkingMenuItem] = [
+                        MarkingMenuItem(
+                            "New Material Group...",
+                            lambda names=list(mat_targets): self._mat_group_creator(names),
+                        )
+                    ]
+                    groups = self._mat_groups_getter() or []
+                    if groups:
+                        grp_sub.append(MarkingMenuItem("", is_separator=True))
+                        for gid, gname, _gitems in groups:
+                            grp_sub.append(
+                                MarkingMenuItem(
+                                    f"Move to '{gname}'",
+                                    lambda names=list(mat_targets), _gid=gid: self._mat_group_mover(names, _gid),
+                                )
+                            )
+                        target_set = set(mat_targets)
+                        if any(target_set.intersection(gitems) for _, _, gitems in groups):
+                            grp_sub.append(MarkingMenuItem("", is_separator=True))
+                            grp_sub.append(
+                                MarkingMenuItem(
+                                    "Remove from Group",
+                                    lambda names=list(mat_targets): self._mat_group_mover(names, None),
+                                )
+                            )
+                    grp_label = (
+                        f"Material Group ({len(mat_targets)})" if len(mat_targets) > 1 else "Material Group"
+                    )
+                    list_items.append(MarkingMenuItem(grp_label, submenu=grp_sub))
+
+            bd_lbl = (
+                f"Create Backdrop Around Selected ({len(target_for_bd)})"
+                if len(target_for_bd) > 1
+                else "Create Backdrop Around Node"
+            )
+            list_items.append(
+                MarkingMenuItem(
+                    bd_lbl,
+                    lambda ns=list(target_for_bd): self._scene.create_backdrop_from_selection(nodes=ns),
+                )
+            )
+            list_items.append(MarkingMenuItem("Duplicate Selected (Ctrl+D)", self._scene.duplicate_selected))
+            if len(sel_nodes) >= 2:
+                list_items.append(
+                    MarkingMenuItem(
+                        f"Blend Selected Materials ({len(sel_nodes)})",
+                        lambda ns=[n.node_name for n in sel_nodes]: self._scene.blend_requested.emit(ns),
+                    )
+                )
+
+            if node_item.node_type in ("file", "aiImage"):
+                list_items.append(MarkingMenuItem("", is_separator=True))
+
+                def _relink(nitem=node_item) -> None:
+                    path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                        self,
+                        f"Relink Texture for {nitem.node_name}",
+                        os.path.dirname(nitem._file_meta.get("path", "") or "") or "",
+                        "Images (*.png *.jpg *.jpeg *.tif *.tiff *.exr *.tx *.hdr *.tga *.bmp *.psd);;All Files (*.*)",
+                    )
+                    if path and maya_bridge.set_texture_path(nitem.node_name, path):
+                        nitem.refresh_thumbnail(force_reload=True)
+                        self._scene.notify_plug_edited(nitem.node_name)
+                        self._scene.status_message.emit(f"Relinked {nitem.node_name} -> {os.path.basename(path)}")
+
+                tex_path = str(node_item._file_meta.get("path") or "")
+
+                def _reveal(tp=tex_path) -> None:
+                    import subprocess
+
+                    norm = os.path.normpath(tp)
+                    if os.path.isfile(norm):
+                        subprocess.Popen(["explorer", "/select,", norm])
+                    elif os.path.isdir(os.path.dirname(norm)):
+                        subprocess.Popen(["explorer", os.path.dirname(norm)])
+
+                list_items.append(MarkingMenuItem("Relink Texture...", _relink))
+                list_items.append(MarkingMenuItem("Reveal in Explorer", _reveal, enabled=bool(tex_path)))
+
+            list_items.append(MarkingMenuItem("", is_separator=True))
+            list_items.append(
+                MarkingMenuItem(
+                    "Open in Maya Attribute Editor",
+                    lambda n=node_item.node_name: maya_bridge.open_in_maya_attribute_editor(n),
+                )
+            )
+            list_items.append(
+                MarkingMenuItem("Rename Node...", lambda ni=node_item: self._scene.request_rename_node(ni))
+            )
+            list_items.append(MarkingMenuItem("Delete Selected (Del)", self._scene.delete_selected))
+            return radial, list_items
+
+        if isinstance(backdrop_item, BackdropItem):
+            radial["N"] = MarkingMenuItem("Rename Backdrop...", backdrop_item.rename_dialog)
+            radial["E"] = MarkingMenuItem(
+                "Fit to Contained Nodes",
+                lambda bd=backdrop_item: bd.fit_to_nodes(bd.contained_nodes()),
+            )
+            radial["S"] = MarkingMenuItem(
+                "Delete Backdrop (Keep Nodes)",
+                lambda bd=backdrop_item: self._scene.delete_backdrop(bd),
+            )
+            if sel_nodes:
+                list_items.append(
+                    MarkingMenuItem(
+                        f"Create Backdrop Around Selected ({len(sel_nodes)})",
+                        lambda ns=list(sel_nodes): self._scene.create_backdrop_from_selection(nodes=ns),
+                    )
+                )
+            color_sub: list[MarkingMenuItem] = []
+            for cname, chex in theme.BACKDROP_PRESETS:
+                color_sub.append(
+                    MarkingMenuItem(
+                        cname,
+                        lambda bd=backdrop_item, hx=chex: bd.set_color(hx),
+                    )
+                )
+
+            def _pick_custom(bd=backdrop_item) -> None:
+                dlg = QtWidgets.QColorDialog(QtGui.QColor(bd.color_hex), self)
+                dlg.setWindowTitle("Backdrop Color")
+                if exec_dialog(dlg) and dlg.currentColor().isValid():
+                    bd.set_color(dlg.currentColor().name())
+
+            color_sub.append(MarkingMenuItem("", is_separator=True))
+            color_sub.append(MarkingMenuItem("Custom Color...", _pick_custom))
+            list_items.append(MarkingMenuItem("Change Color", submenu=color_sub))
+            return radial, list_items
+
+        # Empty canvas
+        def_nt, def_lbl = maya_bridge.get_default_material_type()
+        radial["N"] = MarkingMenuItem(
+            "Create Node...",
+            lambda gp=global_pos, sp=scene_pos: self.open_tab_search(gp, sp),
+        )
+        radial["E"] = MarkingMenuItem("Select All in Graph", self._select_all_nodes)
+        radial["W"] = MarkingMenuItem("Auto Layout", self._scene.auto_layout)
+        radial["SW"] = MarkingMenuItem(
+            f"New {def_lbl}",
+            lambda nt=def_nt, sp=scene_pos: self._scene.add_node_at(nt, sp),
+        )
+        radial["SE"] = MarkingMenuItem("Frame All / Selected", self.frame_all_or_selected)
+        radial["S"] = MarkingMenuItem(
+            "Create Backdrop",
+            lambda sp=scene_pos: self._scene.create_backdrop_from_selection(scene_pos=sp),
+        )
+
+        if sel_nodes:
+            list_items.append(
+                MarkingMenuItem(
+                    f"Create Backdrop Around Selected ({len(sel_nodes)})",
+                    lambda sp=scene_pos: self._scene.create_backdrop_from_selection(scene_pos=sp),
+                )
+            )
+            list_items.append(
+                MarkingMenuItem("Remove Selected from Graph", self._scene.remove_selected_from_graph)
+            )
+            list_items.append(MarkingMenuItem("", is_separator=True))
+        list_items.append(MarkingMenuItem("Frame All (A)", self.frame_all))
+        list_items.append(MarkingMenuItem("Reset Zoom (100%)", self.reset_zoom))
+        list_items.append(MarkingMenuItem("Auto Layout (L)", self._scene.auto_layout))
+        return radial, list_items
+
     def contextMenuEvent(self, event: QtGui.QContextMenuEvent) -> None:
         if self._suppress_context_menu:
             self._suppress_context_menu = False
             event.accept()
             return
-        scene_pos = self.mapToScene(event.pos())
-        global_pos = event.globalPos()
-        item = self.itemAt(event.pos())
+        menu = self._build_context_menu(event.pos(), event.globalPos())
+        if hasattr(menu, "exec"):
+            menu.exec(event.globalPos())
+        else:
+            menu.exec_(event.globalPos())
+
+    def _build_context_menu(self, view_pos: QtCore.QPoint, global_pos: QtCore.QPoint) -> QtWidgets.QMenu:
+        scene_pos = self.mapToScene(view_pos)
+        item = self.itemAt(view_pos)
         sel_nodes = [it for it in self._scene.selectedItems() if isinstance(it, NodeItem)]
 
         node_item = item if isinstance(item, NodeItem) else None
@@ -3249,6 +3561,44 @@ class GraphView(QtWidgets.QGraphicsView):
                     lambda _=False, ns=[n.node_name for n in sel_nodes]: self._scene.blend_requested.emit(ns)
                 )
                 menu.addAction(act_blend)
+
+            if self._mat_groups_getter is not None and self._mat_group_creator is not None and self._mat_group_mover is not None:
+                mat_targets: list[str] = []
+                seen_mats: set[str] = set()
+                for n_it in target_for_bd:
+                    resolved = maya_bridge.resolve_material_for_node(n_it.node_name)
+                    if resolved and resolved not in seen_mats:
+                        seen_mats.add(resolved)
+                        mat_targets.append(resolved)
+                if mat_targets:
+                    grp_label = (
+                        f"Material Group ({len(mat_targets)})"
+                        if len(mat_targets) > 1
+                        else "Material Group"
+                    )
+                    m_grp = menu.addMenu(grp_label)
+                    act_new_g = QAction("New Material Group...", m_grp)
+                    act_new_g.triggered.connect(
+                        lambda _=False, names=list(mat_targets): self._mat_group_creator(names)
+                    )
+                    m_grp.addAction(act_new_g)
+                    groups = self._mat_groups_getter() or []
+                    if groups:
+                        m_grp.addSeparator()
+                        for gid, gname, gitems in groups:
+                            act_g = QAction(f"Move to '{gname}'", m_grp)
+                            act_g.triggered.connect(
+                                lambda _=False, names=list(mat_targets), _gid=gid: self._mat_group_mover(names, _gid)
+                            )
+                            m_grp.addAction(act_g)
+                        target_set = set(mat_targets)
+                        if any(target_set.intersection(gitems) for _, _, gitems in groups):
+                            m_grp.addSeparator()
+                            act_rm_g = QAction("Remove from Group", m_grp)
+                            act_rm_g.triggered.connect(
+                                lambda _=False, names=list(mat_targets): self._mat_group_mover(names, None)
+                            )
+                            m_grp.addAction(act_rm_g)
 
             if node_item.node_type in ("file", "aiImage"):
                 menu.addSeparator()
@@ -3389,12 +3739,12 @@ class GraphView(QtWidgets.QGraphicsView):
                 )
                 menu.addAction(act_bd)
 
-        if hasattr(menu, "exec"):
-            menu.exec(global_pos)
-        else:
-            menu.exec_(global_pos)
+        return menu
 
     def focusOutEvent(self, event: QtGui.QFocusEvent) -> None:
+        # Do NOT close the RMB menu when QMenu itself steals focus as a popup!
+        if event.reason() != QtCore.Qt.PopupFocusReason:
+            self._close_rmb_menu()
         if NodeMmbDragSession.is_active():
             NodeMmbDragSession.cancel()
         self._mmb_drag_node = None

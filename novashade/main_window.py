@@ -123,6 +123,11 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
 
         view = GraphView(scene, self.graph_tabs)
         view._custom_tab_title = has_custom  # type: ignore[attr-defined]
+        view.set_material_group_callbacks(
+            get_groups=self.material_panel.get_groups_summary,
+            create_group=self.material_panel.create_group_with_materials,
+            move_to_group=self.material_panel.move_materials_to_group,
+        )
 
         scene.status_message.connect(self.set_status)
         scene.node_selected.connect(lambda node_name, v=view: self._on_tab_node_selected(v, node_name))
@@ -154,6 +159,8 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
     def _on_tab_node_selected(self, view: GraphView, node_name: str) -> None:
         if view is self.graph_tabs.currentWidget():
             self.inspector_panel.inspect_node(node_name)
+            if self.material_panel.isVisible():
+                self.material_panel.focus_node(node_name, switch_tab=False)
 
     def _on_current_tab_changed(self, index: int) -> None:
         if index < 0:

@@ -327,6 +327,67 @@ def list_scene_nodes_by_category(category: str, include_defaults: bool = True) -
     return results
 
 
+def get_browser_category_for_node(node_name: str) -> str | None:
+    """Classify a Maya node into its MaterialPanel tab ('materials', 'textures', 'utilities', 'shading_groups', 'lights')."""
+    import maya.cmds as cmds
+
+    if not _node_exists(node_name):
+        return None
+    try:
+        ntype = cmds.nodeType(node_name)
+    except Exception:
+        return None
+    if ntype == "shadingEngine":
+        return "shading_groups"
+    if _is_light_node(node_name):
+        return "lights"
+    try:
+        if node_name in (cmds.ls(node_name, materials=True) or []):
+            return "materials"
+    except Exception:
+        pass
+    try:
+        if node_name in (cmds.ls(node_name, textures=True) or []):
+            return "textures"
+    except Exception:
+        pass
+    try:
+        util_types = set(cmds.listNodeTypes("utility") or []) | set(
+            cmds.listNodeTypes("rendernode/redshift/shader/utility") or []
+        )
+        if ntype in util_types:
+            return "utilities"
+    except Exception:
+        pass
+    return None
+
+
+def resolve_material_for_node(node_name: str) -> str | None:
+    """Return node_name if it is a material, or its connected surface shader if it is a shadingEngine."""
+    import maya.cmds as cmds
+
+    if not _node_exists(node_name):
+        return None
+    try:
+        ntype = cmds.nodeType(node_name)
+    except Exception:
+        return None
+    if ntype == "shadingEngine":
+        for attr in ("rsSurfaceShader", "aiSurfaceShader", "surfaceShader"):
+            plug = f"{node_name}.{attr}"
+            if cmds.objExists(plug):
+                conns = cmds.listConnections(plug, source=True, destination=False) or []
+                if conns:
+                    return conns[0]
+        return None
+    try:
+        if node_name in (cmds.ls(node_name, materials=True) or []):
+            return node_name
+    except Exception:
+        pass
+    return None
+
+
 def get_materials_from_selection() -> list[str]:
     """Return shading nodes / materials attached to currently selected Maya objects or nodes."""
     import maya.cmds as cmds

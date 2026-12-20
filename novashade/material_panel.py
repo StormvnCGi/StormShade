@@ -12,6 +12,7 @@ from .qt_compat import (
     QtGui,
     QtWidgets,
     event_pos,
+    exec_dialog,
 )
 from . import maya_bridge, theme
 from .node_catalog import NodeCatalog
@@ -21,17 +22,52 @@ _GROUP_ROLE = QtCore.Qt.UserRole + 1
 _UNGROUPED_ID = "__ungrouped__"
 
 
-class _GroupHeaderWidget(QtWidgets.QWidget):
-    """Collapsible Cinema 4D-style folder/group header row."""
+def _blend_group_bg(color_hex: str) -> tuple[str, str, str]:
+    """Return (bg_hex, border_hex, accent_hex) tuned for crisp white label readability."""
+    base = QtGui.QColor(color_hex)
+    if not base.isValid():
+        return "#363D47", "#4A5568", "#4A5568"
+    dark = QtGui.QColor("#2B2F36")
+    mix_bg = QtGui.QColor(
+        int(dark.red() * 0.68 + base.red() * 0.32),
+        int(dark.green() * 0.68 + base.green() * 0.32),
+        int(dark.blue() * 0.68 + base.blue() * 0.32),
+    )
+    mix_border = QtGui.QColor(
+        int(dark.red() * 0.42 + base.red() * 0.58),
+        int(dark.green() * 0.42 + base.green() * 0.58),
+        int(dark.blue() * 0.42 + base.blue() * 0.58),
+    )
+    return mix_bg.name(), mix_border.name(), base.name()
 
-    def __init__(self, name: str, count: int, collapsed: bool, is_ungrouped: bool = False, parent=None) -> None:
+
+class _GroupHeaderWidget(QtWidgets.QWidget):
+    """Collapsible Cinema 4D-style folder/group header row with optional custom color."""
+
+    def __init__(
+        self,
+        name: str,
+        count: int,
+        collapsed: bool,
+        is_ungrouped: bool = False,
+        color_hex: str = "",
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
-        bg = "#2E2E2E" if is_ungrouped else "#363D47"
-        border = "#3E3E3E" if is_ungrouped else "#4A5568"
-        txt_color = theme.TEXT_MUTED if is_ungrouped else "#E6EDF5"
+        if is_ungrouped:
+            bg, border, accent = "#2E2E2E", "#3E3E3E", "#3E3E3E"
+            txt_color = theme.TEXT_MUTED
+        elif color_hex:
+            bg, border, accent = _blend_group_bg(color_hex)
+            txt_color = "#F4F7FA"
+        else:
+            bg, border, accent = "#363D47", "#4A5568", "#4A5568"
+            txt_color = "#E6EDF5"
+
+        left_rule = f"border-left: 4px solid {accent};" if (color_hex and not is_ungrouped) else ""
         self.setStyleSheet(
-            f"background-color: {bg}; border-top: 1px solid {border}; border-bottom: 1px solid {border};"
+            f"background-color: {bg}; border-top: 1px solid {border}; border-bottom: 1px solid {border}; {left_rule}"
         )
 
         layout = QtWidgets.QHBoxLayout(self)
@@ -263,6 +299,7 @@ class MaterialPanel(QtWidgets.QWidget):
         self._tab_buttons: dict[str, QtWidgets.QToolButton] = {}
         self._groups_data: list[dict[str, Any]] = []
         self._ungrouped_collapsed: bool = False
+        self._last_graph_node: str = ""
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -358,6 +395,77 @@ class MaterialPanel(QtWidgets.QWidget):
         self._filter_edit.setPlaceholderText(ph_txt)
         self._list.set_drag_badge(badge_lbl, badge_col)
         self.refresh()
+        if self._last_graph_node:
+            self.focus_node(self._last_graph_node, switch_tab=False)
+
+    def get_groups_summary(self) -> list[tuple[str, str, set[str]]]:
+        """Return list of (group_id, group_name, set_of_member_names) for external menus."""
+        return [
+            (str(g["id"]), str(g["name"]), set(g.get("items") or []))
+            for g in self._groups_data
+        ]
+
+    def create_group_with_materials(self, mat_names: list[str]) -> None:
+        """Public entry point to create a new Material Group from graph editor context menu."""
+        self._create_group(move_names=list(mat_names))
+
+    def move_materials_to_group(self, mat_names: list[str], gid: str | None) -> None:
+        """Public entry point to move/remove materials in Material Groups from graph editor."""
+        self._move_materials_to_group(list(mat_names), gid)
+
+    def _find_list_item(self, node_name: str) -> QtWidgets.QListWidgetItem | None:
+        for i in range(self._list.count()):
+            item = self._list.item(i)
+            if item is not None and item.data(QtCore.Qt.UserRole) == node_name:
+                return item
+        return None
+
+    def focus_node(self, node_name: str, switch_tab: bool = False) -> bool:
+        """Select and scroll to node_name ONLY if it belongs to the currently active browser tab."""
+        self._last_graph_node = node_name or ""
+        if not node_name:
+            return False
+        cat = maya_bridge.get_browser_category_for_node(node_name)
+        if not cat:
+            return False
+        if cat != self._active_category:
+            if not switch_tab:
+                return False
+            self.set_category(cat)
+        elif not any(m.get("name") == node_name for m in self._materials):
+            self.refresh()
+
+        item = self._find_list_item(node_name)
+        if item is None and cat == "materials" and self._groups_data:
+            expanded_any = False
+            in_named_group = False
+            for g in self._groups_data:
+                if node_name in (g.get("items") or []):
+                    in_named_group = True
+                    if g.get("collapsed"):
+                        g["collapsed"] = False
+                        expanded_any = True
+                    break
+            if not in_named_group and self._ungrouped_collapsed:
+                self._ungrouped_collapsed = False
+                expanded_any = True
+            if expanded_any:
+                self._save_groups()
+                self._render_list()
+                item = self._find_list_item(node_name)
+
+        if item is None:
+            return False
+
+        self._list.blockSignals(True)
+        try:
+            self._list.clearSelection()
+            item.setSelected(True)
+            self._list.setCurrentItem(item)
+        finally:
+            self._list.blockSignals(False)
+        self._list.scrollToItem(item, QtWidgets.QAbstractItemView.PositionAtCenter)
+        return True
 
     def selected_materials(self) -> list[str]:
         seen: set[str] = set()
@@ -401,6 +509,7 @@ class MaterialPanel(QtWidgets.QWidget):
                         "id": gid,
                         "name": name,
                         "collapsed": bool(g.get("collapsed", False)),
+                        "color": str(g.get("color") or ""),
                         "items": list(dict.fromkeys(items)),
                     }
                 )
@@ -448,6 +557,7 @@ class MaterialPanel(QtWidgets.QWidget):
                 "id": gid,
                 "name": gname,
                 "collapsed": False,
+                "color": "",
                 "items": initial,
             }
         )
@@ -502,6 +612,18 @@ class MaterialPanel(QtWidgets.QWidget):
         self._render_list()
         self.status_message.emit(f"Moved {len(names)} material(s) to '{target['name']}'")
 
+    def _set_group_color(self, gid: str, color_hex: str) -> None:
+        g = self._find_group(gid)
+        if g is None:
+            return
+        g["color"] = color_hex or ""
+        self._save_groups()
+        self._render_list()
+        if color_hex:
+            self.status_message.emit(f"Set color for group '{g['name']}'")
+        else:
+            self.status_message.emit(f"Reset color for group '{g['name']}'")
+
     def _set_all_groups_collapsed(self, collapsed: bool) -> None:
         for g in self._groups_data:
             g["collapsed"] = collapsed
@@ -509,13 +631,24 @@ class MaterialPanel(QtWidgets.QWidget):
         self._save_groups()
         self._render_list()
 
-    def _add_group_header_row(self, gid: str, name: str, count: int, collapsed: bool, is_ungrouped: bool = False) -> None:
+    def _add_group_header_row(
+        self,
+        gid: str,
+        name: str,
+        count: int,
+        collapsed: bool,
+        is_ungrouped: bool = False,
+        color_hex: str = "",
+    ) -> None:
         item = QtWidgets.QListWidgetItem()
         item.setFlags(QtCore.Qt.ItemIsEnabled)
         item.setData(_GROUP_ROLE, ("group", gid))
         item.setSizeHint(QtCore.QSize(0, 26))
         self._list.addItem(item)
-        self._list.setItemWidget(item, _GroupHeaderWidget(name, count, collapsed, is_ungrouped=is_ungrouped))
+        self._list.setItemWidget(
+            item,
+            _GroupHeaderWidget(name, count, collapsed, is_ungrouped=is_ungrouped, color_hex=color_hex),
+        )
 
     def _add_material_row(self, mat: dict[str, Any], prev_sel: set[str], indent: bool = False) -> None:
         entry = self._catalog.get_entry(mat["node_type"])
@@ -565,7 +698,14 @@ class MaterialPanel(QtWidgets.QWidget):
             if q and not members:
                 continue
             collapsed = bool(g.get("collapsed", False)) and not q
-            self._add_group_header_row(g["id"], g["name"], len(members), collapsed, is_ungrouped=False)
+            self._add_group_header_row(
+                g["id"],
+                g["name"],
+                len(members),
+                collapsed,
+                is_ungrouped=False,
+                color_hex=str(g.get("color") or ""),
+            )
             if not collapsed:
                 for mat in members:
                     self._add_material_row(mat, prev_sel, indent=True)
@@ -639,6 +779,31 @@ class MaterialPanel(QtWidgets.QWidget):
                 act_ren_g = QAction("Rename Group...", menu)
                 act_ren_g.triggered.connect(lambda _=False, _gid=gid: self._rename_group(_gid))
                 menu.addAction(act_ren_g)
+
+                m_col = menu.addMenu("Set Group Color")
+                for cname, chex in theme.BACKDROP_PRESETS:
+                    pix = QtGui.QPixmap(14, 14)
+                    pix.fill(QtGui.QColor(chex))
+                    act_c = QAction(QtGui.QIcon(pix), cname, m_col)
+                    act_c.triggered.connect(lambda _=False, _gid=gid, hx=chex: self._set_group_color(_gid, hx))
+                    m_col.addAction(act_c)
+                m_col.addSeparator()
+                act_custom = QAction("Custom Color...", m_col)
+
+                def _pick_group_color(_gid=gid) -> None:
+                    grp = self._find_group(_gid)
+                    init = QtGui.QColor((grp or {}).get("color") or "#4B89B8")
+                    dlg = QtWidgets.QColorDialog(init, self)
+                    dlg.setWindowTitle("Material Group Color")
+                    if exec_dialog(dlg) and dlg.currentColor().isValid():
+                        self._set_group_color(_gid, dlg.currentColor().name())
+
+                act_custom.triggered.connect(_pick_group_color)
+                m_col.addAction(act_custom)
+                act_rst = QAction("Reset Color", m_col)
+                act_rst.triggered.connect(lambda _=False, _gid=gid: self._set_group_color(_gid, ""))
+                m_col.addAction(act_rst)
+
                 act_new = QAction("New Group...", menu)
                 act_new.triggered.connect(lambda: self._create_group())
                 menu.addAction(act_new)
