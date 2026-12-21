@@ -2017,9 +2017,20 @@ def _load_fileinfo_json(key: str) -> dict[str, Any] | None:
         return None
 
 
-def save_layout(positions: dict[str, list[float]], backdrops: list[dict[str, Any]]) -> None:
-    """Persist node positions and backdrops into Maya scene fileInfo."""
-    _save_fileinfo_json(LAYOUT_FILEINFO_KEY, {"positions": positions, "backdrops": backdrops})
+def save_layout(
+    positions: dict[str, list[float]],
+    backdrops: list[dict[str, Any]],
+    reroutes: list[dict[str, Any]] | None = None,
+) -> None:
+    """Persist node positions, backdrops, and virtual reroute/pass dots into Maya scene fileInfo."""
+    if reroutes is None:
+        existing = _load_fileinfo_json(LAYOUT_FILEINFO_KEY) or {}
+        raw_r = existing.get("reroutes", [])
+        reroutes = raw_r if isinstance(raw_r, list) else []
+    _save_fileinfo_json(
+        LAYOUT_FILEINFO_KEY,
+        {"positions": positions, "backdrops": backdrops, "reroutes": reroutes},
+    )
 
 
 def load_layout() -> tuple[dict[str, tuple[float, float]], list[dict[str, Any]]]:
@@ -2036,6 +2047,15 @@ def load_layout() -> tuple[dict[str, tuple[float, float]], list[dict[str, Any]]]
     if not isinstance(backdrops, list):
         backdrops = []
     return positions, backdrops
+
+
+def load_reroutes() -> list[dict[str, Any]]:
+    """Load persisted virtual reroute/pass dots from Maya scene fileInfo."""
+    data = _load_fileinfo_json(LAYOUT_FILEINFO_KEY)
+    if not data:
+        return []
+    reroutes = data.get("reroutes", [])
+    return reroutes if isinstance(reroutes, list) else []
 
 
 def save_session(session: dict[str, Any]) -> None:

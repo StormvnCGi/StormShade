@@ -21,6 +21,8 @@ PORT_RADIUS = 6.0
 THUMB_HEIGHT = 74
 META_ROW_HEIGHT = 20
 CARD_RADIUS = 7
+GRID_SNAP_SIZE = 24.0
+AXIS_SNAP_THRESHOLD = 12.0
 
 DISPLAY_COMPACT = 1    # Header only (Houdini/Nuke compact)
 DISPLAY_CONNECTED = 2  # Default: connected + pinned ports only
@@ -558,6 +560,280 @@ class PortItem:
         )
 
 
+class RerouteItem(QtWidgets.QGraphicsItem):
+    """Virtual UI-only pass / reroute dot (Bifrost / Houdini style) for tidying wires without touching Maya DG."""
+
+    BODY_W = 20.0
+    BODY_H = 14.0
+    NUB_W = 4.5
+    NUB_H = 7.0
+
+    def __init__(
+        self,
+        src_node: str,
+        src_attr: str,
+        dst_node: str,
+        dst_attr: str,
+        data_type: str = "color",
+        uid: str = "",
+    ) -> None:
+        super().__init__()
+        self.uid = uid or uuid.uuid4().hex[:10]
+        self.src_node = src_node
+        self.src_attr = src_attr
+        self.dst_node = dst_node
+        self.dst_attr = dst_attr
+        self.data_type = data_type
+        self.in_wires: list[WireItem] = []
+        self.out_wires: list[WireItem] = []
+        self._hovered = False
+        self._dragging = False
+        self._group_follower = False
+        self._drag_group_offsets: list[tuple[RerouteItem, QtCore.QPointF]] = []
+        self._drag_start_pos = QtCore.QPointF()
+        self._drag_start_scene_pos = QtCore.QPointF()
+
+        self.setFlags(
+            QtWidgets.QGraphicsItem.ItemIsMovable
+            | QtWidgets.QGraphicsItem.ItemIsSelectable
+            | QtWidgets.QGraphicsItem.ItemSendsGeometryChanges
+        )
+        self.setAcceptHoverEvents(True)
+        self.setZValue(3.0)
+        self.setCursor(QtCore.Qt.OpenHandCursor)
+        self._rebuild_paint_cache()
+        self.refresh_tooltip()
+
+    def _rebuild_paint_cache(self) -> None:
+        port_hex = theme.get_port_color(self.data_type)
+        base = _blend_colors(theme.WIRE_COLOR_ACTIVE, port_hex, 0.55)
+        fill = _blend_colors("#2E3138", port_hex, 0.22)
+        fill_hover = _blend_colors("#3A3F49", port_hex, 0.34)
+        self._accent_color = base
+        self._fill_brush = QtGui.QBrush(fill)
+        self._fill_hover_brush = QtGui.QBrush(fill_hover)
+        self._nub_brush = QtGui.QBrush(base)
+        self._pen_default = QtGui.QPen(base, 1.4)
+        self._pen_hover = QtGui.QPen(base.lighter(128), 1.8)
+        self._pen_selected = QtGui.QPen(QtGui.QColor(theme.CARD_BORDER_SELECTED), 2.1)
+        hw = self.BODY_W * 0.5
+        hh = self.BODY_H * 0.5
+        self._body_rect = QtCore.QRectF(-hw, -hh, self.BODY_W, self.BODY_H)
+        self._in_nub_rect = QtCore.QRectF(-hw - self.NUB_W * 0.65, -self.NUB_H * 0.5, self.NUB_W, self.NUB_H)
+        self._out_nub_rect = QtCore.QRectF(hw - self.NUB_W * 0.35, -self.NUB_H * 0.5, self.NUB_W, self.NUB_H)
+        self._bound_rect = QtCore.QRectF(-hw - 8.0, -hh - 8.0, self.BODY_W + 16.0, self.BODY_H + 16.0)
+
+    def set_data_type(self, data_type: str) -> None:
+        if data_type and data_type != self.data_type:
+            self.data_type = data_type
+            self._rebuild_paint_cache()
+            self.update()
+
+    def refresh_tooltip(self) -> None:
+        self.setToolTip(
+            f"Pass / Reroute Dot\n"
+            f"{self.src_node}.{self.src_attr}  →  {self.dst_node}.{self.dst_attr}\n"
+            f"Drag snaps to grid & flat wire axis (hold Shift for free drag · G toggles snap)\n"
+            f"Delete removes dot (keeps Maya connection)"
+        )
+
+    def _compute_snapped_pos(self, pos: QtCore.QPointF, show_guides: bool = False) -> QtCore.QPointF:
+        scene = self.scene()
+        if scene is None or not getattr(scene, "snap_to_grid", True):
+            if scene is not None and show_guides:
+                scene._set_snap_guides(None, None)
+            return pos
+        mods = QtWidgets.QApplication.keyboardModifiers()
+        if mods & QtCore.Qt.ShiftModifier:
+            if show_guides:
+                scene._set_snap_guides(None, None)
+            return pos
+
+        px = float(pos.x())
+        py = float(pos.y())
+        snapped_x = False
+        snapped_y = False
+        guide_x: float | None = None
+        guide_y: float | None = None
+
+        # Collect non-selected connected endpoints so wires snap dead-flat horizontally or vertically
+        cand_ys: list[float] = []
+        cand_xs: list[float] = []
+        for w in self.in_wires:
+            if w.src_reroute is not None:
+                if not w.src_reroute.isSelected():
+                    p = w.src_reroute.pos()
+                    cand_xs.append(float(p.x()))
+                    cand_ys.append(float(p.y()))
+            else:
+                cand_ys.append(float(w.src_port.socket_scene_pos().y()))
+        for w in self.out_wires:
+            if w.dst_reroute is not None:
+                if not w.dst_reroute.isSelected():
+                    p = w.dst_reroute.pos()
+                    cand_xs.append(float(p.x()))
+                    cand_ys.append(float(p.y()))
+            else:
+                cand_ys.append(float(w.dst_port.socket_scene_pos().y()))
+
+        best_dy = AXIS_SNAP_THRESHOLD + 1.0
+        for ty in cand_ys:
+            d = abs(py - ty)
+            if d <= AXIS_SNAP_THRESHOLD and d < best_dy:
+                best_dy = d
+                py = ty
+                snapped_y = True
+                guide_y = ty
+
+        best_dx = AXIS_SNAP_THRESHOLD + 1.0
+        for tx in cand_xs:
+            d = abs(px - tx)
+            if d <= AXIS_SNAP_THRESHOLD and d < best_dx:
+                best_dx = d
+                px = tx
+                snapped_x = True
+                guide_x = tx
+
+        if not snapped_x:
+            px = round(px / GRID_SNAP_SIZE) * GRID_SNAP_SIZE
+        if not snapped_y:
+            py = round(py / GRID_SNAP_SIZE) * GRID_SNAP_SIZE
+
+        if show_guides and hasattr(scene, "_set_snap_guides"):
+            scene._set_snap_guides(guide_y, guide_x)
+        return QtCore.QPointF(px, py)
+
+    def edge_key(self) -> tuple[str, str, str, str]:
+        return (self.src_node, self.src_attr, self.dst_node, self.dst_attr)
+
+    def in_socket_scene_pos(self) -> QtCore.QPointF:
+        return self.mapToScene(QtCore.QPointF(-self.BODY_W * 0.5 - self.NUB_W * 0.65, 0.0))
+
+    def out_socket_scene_pos(self) -> QtCore.QPointF:
+        return self.mapToScene(QtCore.QPointF(self.BODY_W * 0.5 + self.NUB_W * 0.65, 0.0))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "uid": self.uid,
+            "x": round(self.pos().x(), 1),
+            "y": round(self.pos().y(), 1),
+            "src_node": self.src_node,
+            "src_attr": self.src_attr,
+            "dst_node": self.dst_node,
+            "dst_attr": self.dst_attr,
+            "data_type": self.data_type,
+        }
+
+    def boundingRect(self) -> QtCore.QRectF:
+        return self._bound_rect
+
+    def shape(self) -> QtGui.QPainterPath:
+        path = QtGui.QPainterPath()
+        path.addRoundedRect(self._body_rect.adjusted(-5.0, -5.0, 5.0, 5.0), 5.0, 5.0)
+        return path
+
+    def paint(self, painter: QtGui.QPainter, option, widget=None) -> None:
+        if self.isSelected():
+            pen = self._pen_selected
+            brush = self._fill_hover_brush
+        elif self._hovered:
+            pen = self._pen_hover
+            brush = self._fill_hover_brush
+        else:
+            pen = self._pen_default
+            brush = self._fill_brush
+
+        # Tiny left/right port nubs (Bifrost pass style)
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(self._nub_brush)
+        painter.drawRoundedRect(self._in_nub_rect, 1.4, 1.4)
+        painter.drawRoundedRect(self._out_nub_rect, 1.4, 1.4)
+
+        # Center pass capsule
+        painter.setPen(pen)
+        painter.setBrush(brush)
+        painter.drawRoundedRect(self._body_rect, 3.5, 3.5)
+
+    def _update_all_wires(self) -> None:
+        for w in self.in_wires:
+            w.update_path()
+        for w in self.out_wires:
+            w.update_path()
+
+    def hoverEnterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().hoverLeaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == QtCore.Qt.LeftButton:
+            self._dragging = True
+            self._drag_start_pos = self.pos()
+            self._drag_start_scene_pos = event.scenePos()
+            self._drag_group_offsets = []
+            scene = self.scene()
+            if scene is not None and self.isSelected():
+                for it in scene.selectedItems():
+                    if isinstance(it, RerouteItem) and it is not self:
+                        it._group_follower = True
+                        self._drag_group_offsets.append((it, it.pos() - self.pos()))
+            self.setCursor(QtCore.Qt.ClosedHandCursor)
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging and self._drag_group_offsets:
+            delta = event.scenePos() - self._drag_start_scene_pos
+            target = self._compute_snapped_pos(self._drag_start_pos + delta, show_guides=True)
+            self._group_follower = True
+            try:
+                self.setPos(target)
+                for other, off in self._drag_group_offsets:
+                    if other.scene() is self.scene():
+                        other.setPos(target + off)
+            finally:
+                self._group_follower = False
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._dragging = False
+        followers = self._drag_group_offsets
+        self._drag_group_offsets = []
+        for other, _off in followers:
+            other._group_follower = False
+        self.setCursor(QtCore.Qt.OpenHandCursor)
+        scene = self.scene()
+        if scene is not None and hasattr(scene, "_set_snap_guides"):
+            scene._set_snap_guides(None, None)
+        moved = self.pos() != self._drag_start_pos
+        super().mouseReleaseEvent(event)
+        if moved and scene is not None and hasattr(scene, "persist_layout_to_maya"):
+            scene.persist_layout_to_maya()
+
+    def itemChange(self, change, value):
+        if change == QtWidgets.QGraphicsItem.ItemPositionChange:
+            if self._group_follower:
+                return value
+            if self._dragging:
+                return self._compute_snapped_pos(value, show_guides=True)
+        if change == QtWidgets.QGraphicsItem.ItemPositionHasChanged:
+            self._update_all_wires()
+        elif change == QtWidgets.QGraphicsItem.ItemSelectedHasChanged:
+            self.setZValue(4.5 if value else 3.0)
+            for w in self.in_wires:
+                w.update()
+            for w in self.out_wires:
+                w.update()
+            self.update()
+        return super().itemChange(change, value)
+
+
 class WireItem(QtWidgets.QGraphicsPathItem):
     """Clean lane-routed or Bezier wire with active-node focus highlighting."""
 
@@ -568,6 +844,8 @@ class WireItem(QtWidgets.QGraphicsPathItem):
         src_raw_attr: str = "",
         dst_raw_attr: str = "",
         routing_mode: str = "lanes",
+        src_reroute: RerouteItem | None = None,
+        dst_reroute: RerouteItem | None = None,
     ) -> None:
         super().__init__()
         self.src_port = src_port
@@ -575,6 +853,8 @@ class WireItem(QtWidgets.QGraphicsPathItem):
         self.src_raw_attr = src_raw_attr or src_port.name
         self.dst_raw_attr = dst_raw_attr or dst_port.name
         self.routing_mode = routing_mode
+        self.src_reroute: RerouteItem | None = src_reroute
+        self.dst_reroute: RerouteItem | None = dst_reroute
         self.lane_offset: float = 0.0
         self._hovered = False
         self._cached_shape: QtGui.QPainterPath | None = None
@@ -583,13 +863,29 @@ class WireItem(QtWidgets.QGraphicsPathItem):
         self.setAcceptHoverEvents(True)
         self.setZValue(1.0)
 
-        self.src_port.wires.append(self)
-        self.dst_port.wires.append(self)
-        self.src_port.node_item._invalidate_bake()
-        self.dst_port.node_item._invalidate_bake()
+        if self.src_reroute is not None:
+            self.src_reroute.out_wires.append(self)
+        else:
+            self.src_port.wires.append(self)
+            self.src_port.node_item._invalidate_bake()
+
+        if self.dst_reroute is not None:
+            self.dst_reroute.in_wires.append(self)
+        else:
+            self.dst_port.wires.append(self)
+            self.dst_port.node_item._invalidate_bake()
+
         self._rebuild_pens()
         self.refresh_tooltip()
         self.update_path()
+
+    def edge_key(self) -> tuple[str, str, str, str]:
+        return (
+            self.src_port.node_item.node_name,
+            self.src_raw_attr,
+            self.dst_port.node_item.node_name,
+            self.dst_raw_attr,
+        )
 
     def _rebuild_pens(self) -> None:
         port_hex = theme.get_port_color(self.src_port.data_type)
@@ -604,14 +900,22 @@ class WireItem(QtWidgets.QGraphicsPathItem):
     def refresh_tooltip(self) -> None:
         self.setToolTip(
             f"{self.src_port.node_item.node_name}.{self.src_raw_attr}  →  "
-            f"{self.dst_port.node_item.node_name}.{self.dst_raw_attr}"
+            f"{self.dst_port.node_item.node_name}.{self.dst_raw_attr}\n"
+            f"(Double-click or press R to insert Pass / Reroute dot)"
         )
 
     def detach(self) -> None:
-        if self in self.src_port.wires:
+        if self.src_reroute is not None:
+            if self in self.src_reroute.out_wires:
+                self.src_reroute.out_wires.remove(self)
+        elif self in self.src_port.wires:
             self.src_port.wires.remove(self)
             self.src_port.node_item._invalidate_bake()
-        if self in self.dst_port.wires:
+
+        if self.dst_reroute is not None:
+            if self in self.dst_reroute.in_wires:
+                self.dst_reroute.in_wires.remove(self)
+        elif self in self.dst_port.wires:
             self.dst_port.wires.remove(self)
             self.dst_port.node_item._invalidate_bake()
 
@@ -663,8 +967,8 @@ class WireItem(QtWidgets.QGraphicsPathItem):
 
     def update_path(self) -> None:
         self._cached_shape = None
-        p1 = self.src_port.socket_scene_pos()
-        p2 = self.dst_port.socket_scene_pos()
+        p1 = self.src_reroute.out_socket_scene_pos() if self.src_reroute is not None else self.src_port.socket_scene_pos()
+        p2 = self.dst_reroute.in_socket_scene_pos() if self.dst_reroute is not None else self.dst_port.socket_scene_pos()
         if self.routing_mode == "lanes":
             self.setPath(self._build_lane_path(p1, p2, self.lane_offset))
         else:
@@ -688,8 +992,12 @@ class WireItem(QtWidgets.QGraphicsPathItem):
         scene = self.scene()
         sel_nodes = getattr(scene, "_selected_node_set", ()) if scene is not None else ()
         any_node_selected = bool(sel_nodes)
+        reroute_selected = (
+            (self.src_reroute is not None and self.src_reroute.isSelected())
+            or (self.dst_reroute is not None and self.dst_reroute.isSelected())
+        )
 
-        if self.isSelected():
+        if self.isSelected() or reroute_selected:
             pen = res["wire_pen_selected"]
         elif self._hovered:
             pen = res["wire_pen_hover"]
@@ -714,6 +1022,15 @@ class WireItem(QtWidgets.QGraphicsPathItem):
         self._hovered = False
         self.update()
         super().hoverLeaveEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == QtCore.Qt.LeftButton:
+            scene = self.scene()
+            if scene is not None and hasattr(scene, "insert_reroute_on_wire"):
+                scene.insert_reroute_on_wire(self, event.scenePos())
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
 
 
 class TempWireItem(QtWidgets.QGraphicsPathItem):
@@ -2124,7 +2441,7 @@ class BackdropItem(QtWidgets.QGraphicsItem):
             box = self.sceneBoundingRect()
             if self.scene() is not None:
                 for item in self.scene().items(box):
-                    if isinstance(item, NodeItem) and box.contains(item.sceneBoundingRect().center()):
+                    if isinstance(item, (NodeItem, RerouteItem)) and box.contains(item.sceneBoundingRect().center()):
                         self._drag_children.append((item, item.pos()))
         super().mousePressEvent(event)
 

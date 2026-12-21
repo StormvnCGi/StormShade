@@ -28,6 +28,7 @@ from .graph_items import (
     CutLineItem,
     NodeItem,
     PortItem,
+    RerouteItem,
     TempWireItem,
     WireItem,
 )
@@ -61,15 +62,21 @@ class GraphScene(QtWidgets.QGraphicsScene):
         self.nodes: dict[str, NodeItem] = {}
         self.wires: list[WireItem] = []
         self.backdrops: list[BackdropItem] = []
+        self.reroutes: list[RerouteItem] = []
         self._extra_ports: dict[str, tuple[set[str], set[str]]] = {}
         self._saved_positions: dict[str, tuple[float, float]] = {}
         self._saved_backdrops: dict[str, dict[str, Any]] = {}
         self._deleted_backdrop_uids: set[str] = set()
+        self._saved_reroutes: dict[str, dict[str, Any]] = {}
+        self._deleted_reroute_uids: set[str] = set()
         self._current_seeds: list[str] = []
         self._undo_restore_candidates: list[str] = []
         self._clipboard_nodes: list[tuple[str, float, float]] = []
         self.hide_place2d: bool = False
         self.wire_routing_mode: str = "lanes"
+        self.snap_to_grid: bool = True
+        self._snap_guide_h: float | None = None
+        self._snap_guide_v: float | None = None
         self.default_display_mode: int = DISPLAY_CONNECTED
         self.property_lod_threshold: float = 0.45
         self._selected_node_set: set[NodeItem] = set()
@@ -168,6 +175,21 @@ class GraphScene(QtWidgets.QGraphicsScene):
             self.hide_place2d = hide
             self.refresh_from_scene()
 
+    def _set_snap_guides(self, guide_y: float | None, guide_x: float | None) -> None:
+        if self._snap_guide_h != guide_y or self._snap_guide_v != guide_x:
+            self._snap_guide_h = guide_y
+            self._snap_guide_v = guide_x
+            for v in self.views():
+                v.viewport().update()
+
+    def toggle_grid_snap(self) -> bool:
+        self.snap_to_grid = not self.snap_to_grid
+        if not self.snap_to_grid:
+            self._set_snap_guides(None, None)
+        state = "ON" if self.snap_to_grid else "OFF"
+        self.status_message.emit(f"Grid & Flat-Wire Snap: {state} (G to toggle · Hold Shift for free drag)")
+        return self.snap_to_grid
+
     def set_wire_routing_mode(self, mode: str) -> None:
         if mode not in ("lanes", "curved") or self.wire_routing_mode == mode:
             return
@@ -186,13 +208,74 @@ class GraphScene(QtWidgets.QGraphicsScene):
         for v in self.views():
             v.viewport().update()
 
+    def _realign_reroutes_after_layout(self) -> None:
+        """Neatly reposition all virtual Pass/Reroute dots onto flat orthogonal routes after Auto Layout."""
+        if not self.reroutes:
+            return
+        from .graph_items import GRID_SNAP_SIZE
+
+        def _snap_grid(val: float) -> float:
+            return round(val / GRID_SNAP_SIZE) * GRID_SNAP_SIZE
+
+        by_edge: dict[tuple[str, str, str, str], list[RerouteItem]] = defaultdict(list)
+        for rr in self.reroutes:
+            by_edge[rr.edge_key()].append(rr)
+
+        skip_threshold = float(NODE_WIDTH) + 260.0
+        for ek, chain in by_edge.items():
+            # Walk the wire chain in topological order (src -> ... -> dst)
+            in_map = {r.uid: bool(r.in_wires and r.in_wires[0].src_reroute is not None) for r in chain}
+            heads = [r for r in chain if not in_map.get(r.uid, False)]
+            ordered: list[RerouteItem] = []
+            visited: set[str] = set()
+            curr = heads[0] if heads else chain[0]
+            while curr is not None and curr.uid not in visited:
+                visited.add(curr.uid)
+                ordered.append(curr)
+                nxt = None
+                if curr.out_wires and curr.out_wires[0].dst_reroute is not None:
+                    nxt = curr.out_wires[0].dst_reroute
+                curr = nxt
+            for r in chain:
+                if r.uid not in visited:
+                    ordered.append(r)
+
+            first = ordered[0]
+            last = ordered[-1]
+            if not (first.in_wires and last.out_wires):
+                continue
+            p1 = first.in_wires[0].src_port.socket_scene_pos()
+            p2 = last.out_wires[0].dst_port.socket_scene_pos()
+            x1, y1 = float(p1.x()), float(p1.y())
+            x2, y2 = float(p2.x()), float(p2.y())
+            k = len(ordered)
+
+            if k == 1:
+                if x2 - x1 > skip_threshold:
+                    rx = _snap_grid(x2 - 72.0)
+                else:
+                    rx = _snap_grid((x1 + x2) * 0.5)
+                ordered[0].setPos(rx, y1)
+                self._saved_reroutes[ordered[0].uid] = ordered[0].to_dict()
+            else:
+                left = x1 + 60.0
+                right = x2 - 60.0
+                if right <= left:
+                    left, right = min(x1, x2), max(x1, x2)
+                for idx, rr in enumerate(ordered):
+                    t = idx / float(k - 1)
+                    rx = _snap_grid(left + (right - left) * t)
+                    ry = y1 if idx == 0 else y2
+                    rr.setPos(rx, ry)
+                    self._saved_reroutes[rr.uid] = rr.to_dict()
+
     def _assign_wire_lanes(self) -> None:
         """Assign parallel gutter offsets so wires run cleanly centered in vertical lanes between columns."""
         groups: dict[int, list[tuple[WireItem, float]]] = defaultdict(list)
         skip_threshold = float(NODE_WIDTH) + 260.0
         for w in self.wires:
-            p1 = w.src_port.socket_scene_pos()
-            p2 = w.dst_port.socket_scene_pos()
+            p1 = w.src_reroute.out_socket_scene_pos() if w.src_reroute is not None else w.src_port.socket_scene_pos()
+            p2 = w.dst_reroute.in_socket_scene_pos() if w.dst_reroute is not None else w.dst_port.socket_scene_pos()
             dx = p2.x() - p1.x()
             # Multi-column skip wires drop down cleanly in the gutter right before dst
             if dx > skip_threshold:
@@ -206,14 +289,14 @@ class GraphScene(QtWidgets.QGraphicsScene):
         for bucket_items in groups.values():
             bucket_items.sort(
                 key=lambda pair: (
-                    pair[0].dst_port.socket_scene_pos().y(),
-                    pair[0].src_port.socket_scene_pos().y(),
+                    (pair[0].dst_reroute.in_socket_scene_pos() if pair[0].dst_reroute is not None else pair[0].dst_port.socket_scene_pos()).y(),
+                    (pair[0].src_reroute.out_socket_scene_pos() if pair[0].src_reroute is not None else pair[0].src_port.socket_scene_pos()).y(),
                 )
             )
             n = len(bucket_items)
             for idx, (w, base_mid) in enumerate(bucket_items):
-                p1 = w.src_port.socket_scene_pos()
-                p2 = w.dst_port.socket_scene_pos()
+                p1 = w.src_reroute.out_socket_scene_pos() if w.src_reroute is not None else w.src_port.socket_scene_pos()
+                p2 = w.dst_reroute.in_socket_scene_pos() if w.dst_reroute is not None else w.dst_port.socket_scene_pos()
                 dx = p2.x() - p1.x()
                 raw_mid = (p1.x() + p2.x()) * 0.5
                 lane_shift = (idx - (n - 1) * 0.5) * spacing
@@ -233,8 +316,9 @@ class GraphScene(QtWidgets.QGraphicsScene):
                     new_src = node_item.get_port(src_top, "out")
                 if new_src is not None:
                     w.src_port = new_src
-                    if w not in new_src.wires:
-                        new_src.wires.append(w)
+                    if w.src_reroute is None:
+                        if w not in new_src.wires:
+                            new_src.wires.append(w)
                     new_src._is_connected = True
                     new_src._rebuild_paint_cache()
             if w.dst_port.node_item is node_item:
@@ -244,8 +328,9 @@ class GraphScene(QtWidgets.QGraphicsScene):
                     new_dst = node_item.get_port(dst_top, "in")
                 if new_dst is not None:
                     w.dst_port = new_dst
-                    if w not in new_dst.wires:
-                        new_dst.wires.append(w)
+                    if w.dst_reroute is None:
+                        if w not in new_dst.wires:
+                            new_dst.wires.append(w)
                     new_dst._is_connected = True
                     new_dst._rebuild_paint_cache()
         node_item._invalidate_bake()
@@ -342,15 +427,32 @@ class GraphScene(QtWidgets.QGraphicsScene):
             self.snapshot_backdrops()
         self.persist_layout_to_maya()
 
+    def snapshot_reroutes(self) -> None:
+        for rr in self.reroutes:
+            self._saved_reroutes[rr.uid] = rr.to_dict()
+            self._deleted_reroute_uids.discard(rr.uid)
+
     def persist_layout_to_maya(self) -> None:
-        cur_pos = self.snapshot_positions()
+        # Only persist LIVE items belonging to THIS tab so inactive tabs never overwrite
+        # positions, backdrops, or reroutes that were updated in another tab.
+        live_pos: dict[str, list[float]] = {}
+        for name, item in self.nodes.items():
+            p = item.pos()
+            px, py = float(p.x()), float(p.y())
+            self._saved_positions[name] = (px, py)
+            live_pos[name] = [round(px, 1), round(py, 1)]
+
         self.snapshot_backdrops()
+        self.snapshot_reroutes()
+        live_bd_uids = {bd.uid for bd in self.backdrops}
+        live_rr_uids = {rr.uid for rr in self.reroutes}
 
         existing_pos, existing_bds = maya_bridge.load_layout()
+        existing_rrs = maya_bridge.load_reroutes()
         merged_pos: dict[str, list[float]] = {
             k: [round(v[0], 1), round(v[1], 1)] for k, v in existing_pos.items()
         }
-        merged_pos.update(cur_pos)
+        merged_pos.update(live_pos)
 
         merged_bds: dict[str, dict[str, Any]] = {}
         for idx, bd_data in enumerate(existing_bds):
@@ -363,11 +465,24 @@ class GraphScene(QtWidgets.QGraphicsScene):
             entry["uid"] = uid
             merged_bds[uid] = entry
 
-        for uid, bd_data in self._saved_backdrops.items():
-            if uid not in self._deleted_backdrop_uids:
-                merged_bds[uid] = dict(bd_data)
+        for uid in live_bd_uids:
+            if uid not in self._deleted_backdrop_uids and uid in self._saved_backdrops:
+                merged_bds[uid] = dict(self._saved_backdrops[uid])
 
-        maya_bridge.save_layout(merged_pos, list(merged_bds.values()))
+        merged_rrs: dict[str, dict[str, Any]] = {}
+        for rr_data in existing_rrs:
+            if not isinstance(rr_data, dict):
+                continue
+            uid = str(rr_data.get("uid") or "")
+            if not uid or uid in self._deleted_reroute_uids:
+                continue
+            merged_rrs[uid] = dict(rr_data)
+
+        for uid in live_rr_uids:
+            if uid not in self._deleted_reroute_uids and uid in self._saved_reroutes:
+                merged_rrs[uid] = dict(self._saved_reroutes[uid])
+
+        maya_bridge.save_layout(merged_pos, list(merged_bds.values()), list(merged_rrs.values()))
 
     def restore_layout_from_maya(self) -> None:
         positions, backdrops = maya_bridge.load_layout()
@@ -382,6 +497,13 @@ class GraphScene(QtWidgets.QGraphicsScene):
             entry = dict(bd_data)
             entry["uid"] = uid
             self._saved_backdrops.setdefault(uid, entry)
+        for rr_data in maya_bridge.load_reroutes():
+            if not isinstance(rr_data, dict):
+                continue
+            uid = str(rr_data.get("uid") or "")
+            if not uid or uid in self._deleted_reroute_uids:
+                continue
+            self._saved_reroutes.setdefault(uid, dict(rr_data))
 
     def _restore_matching_backdrops(self, seed_nodes: list[str]) -> None:
         loaded_names = set(self.nodes.keys())
@@ -431,17 +553,29 @@ class GraphScene(QtWidgets.QGraphicsScene):
             self.addItem(bd)
             self.backdrops.append(bd)
 
+            # Guarantee member nodes always stay visually inside their Backdrop
+            if members:
+                live_members = [self.nodes[m] for m in members if m in self.nodes]
+                if live_members:
+                    box = bd.sceneBoundingRect()
+                    if any(not box.contains(n.sceneBoundingRect().center()) for n in live_members):
+                        bd.fit_to_nodes(live_members, notify=False)
+
     def clear_graph(self, clear_saved: bool = False, persist: bool = True) -> None:
-        if persist and not clear_saved and (self.nodes or self.backdrops):
+        if persist and not clear_saved and (self.nodes or self.backdrops or self.reroutes):
             self.persist_layout_to_maya()
         else:
             self.snapshot_positions()
             self.snapshot_backdrops()
+            self.snapshot_reroutes()
         self.cancel_wire_drag(notify=False)
         for w in list(self.wires):
             w.detach()
             self.removeItem(w)
         self.wires.clear()
+        for rr in list(self.reroutes):
+            self.removeItem(rr)
+        self.reroutes.clear()
         for n in list(self.nodes.values()):
             self.removeItem(n)
         self.nodes.clear()
@@ -452,6 +586,8 @@ class GraphScene(QtWidgets.QGraphicsScene):
             self._saved_positions.clear()
             self._saved_backdrops.clear()
             self._deleted_backdrop_uids.clear()
+            self._saved_reroutes.clear()
+            self._deleted_reroute_uids.clear()
             self._current_seeds.clear()
             self._undo_restore_candidates.clear()
         if not getattr(self, "_suppress_empty_sel", False):
@@ -548,11 +684,11 @@ class GraphScene(QtWidgets.QGraphicsScene):
         else:
             self._rebuild_wires(edges)
 
+        self._restore_matching_backdrops(seed_nodes)
         if created_new:
             self.auto_layout(only_nodes=[n.node_name for n in created_new] if len(created_new) < len(self.nodes) else None)
         elif (len(seed_nodes) > 1 or append) and self._has_overlapping_nodes():
             self.auto_layout()
-        self._restore_matching_backdrops(seed_nodes)
         self.status_message.emit(f"Graphed {len(self.nodes)} nodes, {len(self.wires)} connections")
 
     def load_exact_nodes(
@@ -642,11 +778,11 @@ class GraphScene(QtWidgets.QGraphicsScene):
         self._sync_connected_attrs_from_edges(edges)
         self._rebuild_wires(edges)
 
+        self._restore_matching_backdrops(self._current_seeds or existing)
         if created_new:
             self.auto_layout(
                 only_nodes=[n.node_name for n in created_new] if len(created_new) < len(self.nodes) else None
             )
-        self._restore_matching_backdrops(self._current_seeds or existing)
         self.status_message.emit(f"Restored {len(self.nodes)} nodes, {len(self.wires)} connections")
         return True
 
@@ -735,12 +871,36 @@ class GraphScene(QtWidgets.QGraphicsScene):
             self._suppress_empty_sel = False
 
     def _rebuild_wires(self, edges: list[tuple[str, str, str, str]]) -> None:
+        self.snapshot_reroutes()
         for w in list(self.wires):
             w.detach()
             self.removeItem(w)
         self.wires.clear()
+        for rr in list(self.reroutes):
+            self.removeItem(rr)
+        self.reroutes.clear()
 
+        rr_by_edge: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
+        for uid, rr_data in self._saved_reroutes.items():
+            if uid in self._deleted_reroute_uids:
+                continue
+            ek = (
+                str(rr_data.get("src_node") or ""),
+                str(rr_data.get("src_attr") or ""),
+                str(rr_data.get("dst_node") or ""),
+                str(rr_data.get("dst_attr") or ""),
+            )
+            if ek[0] and ek[2]:
+                entry = dict(rr_data)
+                entry["uid"] = uid
+                rr_by_edge[ek].append(entry)
+
+        seen_edges: set[tuple[str, str, str, str]] = set()
         for src_node, src_attr, dst_node, dst_attr in edges:
+            ek = (src_node, src_attr, dst_node, dst_attr)
+            if ek in seen_edges:
+                continue
+            seen_edges.add(ek)
             src_item = self.nodes.get(src_node)
             dst_item = self.nodes.get(dst_node)
             if not src_item or not dst_item:
@@ -751,7 +911,61 @@ class GraphScene(QtWidgets.QGraphicsScene):
             dst_port = dst_item.get_port(dst_attr, "in")
             if dst_port is None:
                 dst_port = dst_item.get_port(maya_bridge._top_attr_name(dst_node, dst_attr), "in")
-            if src_port and dst_port:
+            if not (src_port and dst_port):
+                continue
+
+            chain_data = rr_by_edge.get(ek, [])
+            if chain_data:
+                p1 = src_port.socket_scene_pos()
+                p2 = dst_port.socket_scene_pos()
+                vx, vy = p2.x() - p1.x(), p2.y() - p1.y()
+                vlen2 = vx * vx + vy * vy
+
+                def _proj(rd: dict[str, Any]) -> tuple[float, float, str]:
+                    rx, ry = float(rd.get("x", 0.0)), float(rd.get("y", 0.0))
+                    if vlen2 > 1.0:
+                        t = ((rx - p1.x()) * vx + (ry - p1.y()) * vy) / vlen2
+                        return (t, rx, str(rd.get("uid", "")))
+                    return (rx, ry, str(rd.get("uid", "")))
+
+                chain_data.sort(key=_proj)
+                prev_rr: RerouteItem | None = None
+                for rd in chain_data:
+                    rr = RerouteItem(
+                        src_node=src_node,
+                        src_attr=src_attr,
+                        dst_node=dst_node,
+                        dst_attr=dst_attr,
+                        data_type=src_port.data_type,
+                        uid=str(rd["uid"]),
+                    )
+                    rr.setPos(float(rd.get("x", 0.0)), float(rd.get("y", 0.0)))
+                    self.addItem(rr)
+                    self.reroutes.append(rr)
+                    seg = WireItem(
+                        src_port,
+                        dst_port,
+                        src_raw_attr=src_attr,
+                        dst_raw_attr=dst_attr,
+                        routing_mode=self.wire_routing_mode,
+                        src_reroute=prev_rr,
+                        dst_reroute=rr,
+                    )
+                    self.addItem(seg)
+                    self.wires.append(seg)
+                    prev_rr = rr
+                last_seg = WireItem(
+                    src_port,
+                    dst_port,
+                    src_raw_attr=src_attr,
+                    dst_raw_attr=dst_attr,
+                    routing_mode=self.wire_routing_mode,
+                    src_reroute=prev_rr,
+                    dst_reroute=None,
+                )
+                self.addItem(last_seg)
+                self.wires.append(last_seg)
+            else:
                 wire = WireItem(
                     src_port,
                     dst_port,
@@ -1213,15 +1427,17 @@ class GraphScene(QtWidgets.QGraphicsScene):
         if is_child:
             node_item._expanded_ports.add((direction, top_attr))
 
-        current_edges = [
-            (
-                w.src_port.node_item.node_name,
-                w.src_raw_attr,
-                w.dst_port.node_item.node_name,
-                w.dst_raw_attr,
+        current_edges = list(
+            dict.fromkeys(
+                (
+                    w.src_port.node_item.node_name,
+                    w.src_raw_attr,
+                    w.dst_port.node_item.node_name,
+                    w.dst_raw_attr,
+                )
+                for w in self.wires
             )
-            for w in self.wires
-        ]
+        )
         connected_in = {
             maya_bridge._top_attr_name(d, da)
             for _, _, d, da in current_edges
@@ -1665,6 +1881,180 @@ class GraphScene(QtWidgets.QGraphicsScene):
         self.graph_mutated.emit()
         return created_files
 
+    def _remove_edge_chain(self, edge_key: tuple[str, str, str, str], delete_saved_reroutes: bool = True) -> None:
+        """Remove every wire segment and reroute dot belonging to a given Maya edge key."""
+        for w in list(self.wires):
+            if w.edge_key() == edge_key:
+                w.detach()
+                self.wires.remove(w)
+                self.removeItem(w)
+        for rr in list(self.reroutes):
+            if rr.edge_key() == edge_key:
+                self.reroutes.remove(rr)
+                self.removeItem(rr)
+                if delete_saved_reroutes:
+                    self._deleted_reroute_uids.add(rr.uid)
+                    self._saved_reroutes.pop(rr.uid, None)
+
+    def insert_reroute_on_wire(
+        self,
+        wire: WireItem,
+        scene_pos: QtCore.QPointF,
+    ) -> RerouteItem | None:
+        """Insert a virtual Bifrost-style pass/reroute dot on wire without modifying Maya DG."""
+        if wire not in self.wires:
+            return None
+        src_port = wire.src_port
+        dst_port = wire.dst_port
+        src_raw = wire.src_raw_attr
+        dst_raw = wire.dst_raw_attr
+        prev_rr = wire.src_reroute
+        next_rr = wire.dst_reroute
+
+        rr = RerouteItem(
+            src_node=src_port.node_item.node_name,
+            src_attr=src_raw,
+            dst_node=dst_port.node_item.node_name,
+            dst_attr=dst_raw,
+            data_type=src_port.data_type,
+        )
+        rr.setPos(scene_pos)
+        self.addItem(rr)
+        self.reroutes.append(rr)
+        self._saved_reroutes[rr.uid] = rr.to_dict()
+        self._deleted_reroute_uids.discard(rr.uid)
+
+        wire.detach()
+        self.wires.remove(wire)
+        self.removeItem(wire)
+
+        seg1 = WireItem(
+            src_port,
+            dst_port,
+            src_raw_attr=src_raw,
+            dst_raw_attr=dst_raw,
+            routing_mode=self.wire_routing_mode,
+            src_reroute=prev_rr,
+            dst_reroute=rr,
+        )
+        seg2 = WireItem(
+            src_port,
+            dst_port,
+            src_raw_attr=src_raw,
+            dst_raw_attr=dst_raw,
+            routing_mode=self.wire_routing_mode,
+            src_reroute=rr,
+            dst_reroute=next_rr,
+        )
+        self.addItem(seg1)
+        self.addItem(seg2)
+        self.wires.extend([seg1, seg2])
+
+        # Snap immediately after attaching segments so the new dot lands flat on the port/grid axis
+        snapped_pos = rr._compute_snapped_pos(scene_pos, show_guides=False)
+        if snapped_pos != scene_pos:
+            rr.setPos(snapped_pos)
+        self._saved_reroutes[rr.uid] = rr.to_dict()
+
+        self._assign_wire_lanes()
+        self.clearSelection()
+        rr.setSelected(True)
+        self.persist_layout_to_maya()
+        self.status_message.emit(
+            f"Inserted Pass / Reroute dot on {src_port.node_item.node_name}.{src_raw} → {dst_port.node_item.node_name}.{dst_raw} (Del removes dot)"
+        )
+        return rr
+
+    def find_wire_near(self, scene_pos: QtCore.QPointF, radius: float = 36.0) -> WireItem | None:
+        """Return the closest WireItem whose path passes within radius of scene_pos."""
+        probe = QtCore.QRectF(
+            scene_pos.x() - radius,
+            scene_pos.y() - radius,
+            radius * 2.0,
+            radius * 2.0,
+        )
+        best_wire: WireItem | None = None
+        best_dist = float("inf")
+        for w in self.wires:
+            path = w.path()
+            if not path.intersects(probe):
+                continue
+            steps = 24
+            for i in range(steps + 1):
+                pt = path.pointAtPercent(i / float(steps))
+                d = math.hypot(pt.x() - scene_pos.x(), pt.y() - scene_pos.y())
+                if d < best_dist:
+                    best_dist = d
+                    best_wire = w
+        return best_wire if best_dist <= radius else None
+
+    def insert_reroute_at_cursor(self, scene_pos: QtCore.QPointF) -> RerouteItem | None:
+        """Hotkey helper (R): insert a Pass/Reroute dot on wire under cursor or selected wire."""
+        target = self.find_wire_near(scene_pos, radius=38.0)
+        if target is not None:
+            return self.insert_reroute_on_wire(target, scene_pos)
+        sel_wires = [it for it in self.selectedItems() if isinstance(it, WireItem)]
+        if sel_wires:
+            w = sel_wires[0]
+            mid = w.path().pointAtPercent(0.5)
+            return self.insert_reroute_on_wire(w, mid)
+        self.status_message.emit("Hover over or select a wire, then press R (or double-click wire) to add a Pass / Reroute dot")
+        return None
+
+    def remove_reroutes(self, reroutes: list[RerouteItem]) -> int:
+        """Remove virtual Pass/Reroute dots and reconnect their wire segments cleanly (Maya DG untouched)."""
+        removed = 0
+        for rr in list(reroutes):
+            if rr not in self.reroutes:
+                continue
+            in_ws = list(rr.in_wires)
+            out_ws = list(rr.out_wires)
+            if in_ws and out_ws:
+                in_w = in_ws[0]
+                out_w = out_ws[0]
+                src_port = in_w.src_port
+                dst_port = out_w.dst_port
+                src_raw = in_w.src_raw_attr
+                dst_raw = out_w.dst_raw_attr
+                prev_rr = in_w.src_reroute
+                next_rr = out_w.dst_reroute
+
+                for seg in in_ws + out_ws:
+                    seg.detach()
+                    if seg in self.wires:
+                        self.wires.remove(seg)
+                    self.removeItem(seg)
+
+                merged = WireItem(
+                    src_port,
+                    dst_port,
+                    src_raw_attr=src_raw,
+                    dst_raw_attr=dst_raw,
+                    routing_mode=self.wire_routing_mode,
+                    src_reroute=prev_rr,
+                    dst_reroute=next_rr,
+                )
+                self.addItem(merged)
+                self.wires.append(merged)
+            else:
+                for seg in in_ws + out_ws:
+                    seg.detach()
+                    if seg in self.wires:
+                        self.wires.remove(seg)
+                    self.removeItem(seg)
+
+            self.reroutes.remove(rr)
+            self.removeItem(rr)
+            self._deleted_reroute_uids.add(rr.uid)
+            self._saved_reroutes.pop(rr.uid, None)
+            removed += 1
+
+        if removed:
+            self._assign_wire_lanes()
+            self.persist_layout_to_maya()
+            self.status_message.emit(f"Removed {removed} Pass / Reroute dot(s) (Maya connections preserved)")
+        return removed
+
     def cut_wires_along_line(self, p1: QtCore.QPointF, p2: QtCore.QPointF) -> int:
         cut_path = QtGui.QPainterPath(p1)
         cut_path.lineTo(p2)
@@ -1672,8 +2062,14 @@ class GraphScene(QtWidgets.QGraphicsScene):
         if not to_cut:
             return 0
         affected: set[NodeItem] = set()
+        seen_keys: set[tuple[str, str, str, str]] = set()
+        cut_count = 0
         with maya_bridge.suppress_scene_monitor(), maya_bridge.undo_chunk("Cut Wires"):
             for w in to_cut:
+                ek = w.edge_key()
+                if ek in seen_keys:
+                    continue
+                seen_keys.add(ek)
                 affected.add(w.src_port.node_item)
                 affected.add(w.dst_port.node_item)
                 maya_bridge.disconnect_plug(
@@ -1682,31 +2078,52 @@ class GraphScene(QtWidgets.QGraphicsScene):
                     w.dst_port.node_item.node_name,
                     w.dst_raw_attr,
                 )
-                w.detach()
-                if w in self.wires:
-                    self.wires.remove(w)
-                self.removeItem(w)
+                self._remove_edge_chain(ek, delete_saved_reroutes=True)
                 w.src_port.refresh_inline_state()
                 w.dst_port.refresh_inline_state()
+                cut_count += 1
         self._sync_node_connected_ports(list(affected))
         self._assign_wire_lanes()
-        self.status_message.emit(f"Cut {len(to_cut)} wire(s)")
+        self.persist_layout_to_maya()
+        self.status_message.emit(f"Cut {cut_count} wire(s)")
         self.graph_mutated.emit()
-        return len(to_cut)
+        return cut_count
 
     def delete_selected(self) -> None:
         sel = self.selectedItems()
         if not sel:
             return
 
+        sel_reroutes = [it for it in sel if isinstance(it, RerouteItem)]
         sel_wires = [it for it in sel if isinstance(it, WireItem)]
         sel_nodes = [it for it in sel if isinstance(it, NodeItem)]
         sel_bds = [it for it in sel if isinstance(it, BackdropItem)]
         affected: set[NodeItem] = set()
 
+        # If ONLY reroutes (and maybe backdrops) are selected, remove dots safely without disconnecting Maya!
+        if sel_reroutes and not sel_wires and not sel_nodes:
+            self.remove_reroutes(sel_reroutes)
+            for bd in sel_bds:
+                self._deleted_backdrop_uids.add(bd.uid)
+                self._saved_backdrops.pop(bd.uid, None)
+                if bd in self.backdrops:
+                    self.backdrops.remove(bd)
+                self.removeItem(bd)
+            if sel_bds:
+                self.persist_layout_to_maya()
+            return
+
+        if sel_reroutes:
+            self.remove_reroutes(sel_reroutes)
+
         if sel_wires:
+            seen_keys: set[tuple[str, str, str, str]] = set()
             with maya_bridge.suppress_scene_monitor(), maya_bridge.undo_chunk("Disconnect Wires"):
                 for w in sel_wires:
+                    ek = w.edge_key()
+                    if ek in seen_keys:
+                        continue
+                    seen_keys.add(ek)
                     affected.add(w.src_port.node_item)
                     affected.add(w.dst_port.node_item)
                     maya_bridge.disconnect_plug(
@@ -1715,15 +2132,13 @@ class GraphScene(QtWidgets.QGraphicsScene):
                         w.dst_port.node_item.node_name,
                         w.dst_raw_attr,
                     )
-                    w.detach()
-                    if w in self.wires:
-                        self.wires.remove(w)
-                    self.removeItem(w)
+                    self._remove_edge_chain(ek, delete_saved_reroutes=True)
                     w.src_port.refresh_inline_state()
                     w.dst_port.refresh_inline_state()
 
         if sel_nodes:
             names = [n.node_name for n in sel_nodes]
+            name_set = set(names)
             for n in sel_nodes:
                 p = n.pos()
                 self._saved_positions[n.node_name] = (p.x(), p.y())
@@ -1735,16 +2150,27 @@ class GraphScene(QtWidgets.QGraphicsScene):
                 deleted_count = maya_bridge.delete_nodes(names)
             for n in sel_nodes:
                 if not maya_bridge._node_exists(n.node_name):
-                    for p in n.all_ports():
-                        for w in list(p.wires):
-                            affected.add(w.src_port.node_item)
-                            affected.add(w.dst_port.node_item)
-                            w.detach()
-                            if w in self.wires:
-                                self.wires.remove(w)
-                            self.removeItem(w)
+                    edge_keys = {
+                        w.edge_key()
+                        for w in list(self.wires)
+                        if w.src_port.node_item is n or w.dst_port.node_item is n
+                    }
+                    for ek in edge_keys:
+                        si = self.nodes.get(ek[0])
+                        di = self.nodes.get(ek[2])
+                        if si is not None:
+                            affected.add(si)
+                        if di is not None:
+                            affected.add(di)
+                        self._remove_edge_chain(ek, delete_saved_reroutes=True)
                     self.nodes.pop(n.node_name, None)
                     self.removeItem(n)
+            for rr in list(self.reroutes):
+                if (rr.src_node in name_set and not maya_bridge._node_exists(rr.src_node)) or (
+                    rr.dst_node in name_set and not maya_bridge._node_exists(rr.dst_node)
+                ):
+                    self.reroutes.remove(rr)
+                    self.removeItem(rr)
             self.status_message.emit(f"Deleted {deleted_count} node(s)")
 
         live_affected = [n for n in affected if n.node_name in self.nodes]
@@ -1758,7 +2184,7 @@ class GraphScene(QtWidgets.QGraphicsScene):
             if bd in self.backdrops:
                 self.backdrops.remove(bd)
             self.removeItem(bd)
-        if sel_bds:
+        if sel_bds or sel_wires:
             self.persist_layout_to_maya()
 
         self.graph_mutated.emit()
@@ -1919,15 +2345,17 @@ class GraphScene(QtWidgets.QGraphicsScene):
                 ex_out.add(attr_name) if checked else ex_out.discard(attr_name)
 
             # Rebuild node ports while preserving wires
-            current_edges = [
-                (
-                    w.src_port.node_item.node_name,
-                    w.src_raw_attr,
-                    w.dst_port.node_item.node_name,
-                    w.dst_raw_attr,
+            current_edges = list(
+                dict.fromkeys(
+                    (
+                        w.src_port.node_item.node_name,
+                        w.src_raw_attr,
+                        w.dst_port.node_item.node_name,
+                        w.dst_raw_attr,
+                    )
+                    for w in self.wires
                 )
-                for w in self.wires
-            ]
+            )
             # Never hide currently connected ports
             connected_in = {
                 maya_bridge._top_attr_name(d, da)
@@ -2018,6 +2446,18 @@ class GraphScene(QtWidgets.QGraphicsScene):
                     bd_data["members"] = [actual if m == old_name else m for m in members]
                 if bd_data.get("owner_seed") == old_name:
                     bd_data["owner_seed"] = actual
+            for rr in self.reroutes:
+                if rr.src_node == old_name:
+                    rr.src_node = actual
+                    rr.refresh_tooltip()
+                if rr.dst_node == old_name:
+                    rr.dst_node = actual
+                    rr.refresh_tooltip()
+            for rr_data in self._saved_reroutes.values():
+                if rr_data.get("src_node") == old_name:
+                    rr_data["src_node"] = actual
+                if rr_data.get("dst_node") == old_name:
+                    rr_data["dst_node"] = actual
             self._current_seeds = [actual if s == old_name else s for s in self._current_seeds]
             self.persist_layout_to_maya()
             self.node_selected.emit(actual)
@@ -2336,135 +2776,156 @@ class GraphScene(QtWidgets.QGraphicsScene):
         comp_layouts: list[dict[str, Any]] = []
         for comp in components:
             comp_set = set(comp)
-            c_indeg = {i: sum(1 for u in b_rev[i] if u in comp_set) for i in comp}
-            c_depth = {i: 0 for i in comp}
-            bq = deque([i for i in comp if c_indeg[i] == 0])
-            c_topo: list[int] = []
-            while bq:
-                u = bq.popleft()
-                c_topo.append(u)
-                for v in b_adj[u]:
-                    if v in comp_set:
-                        c_depth[v] = max(c_depth[v], c_depth[u] + 1)
-                        c_indeg[v] -= 1
-                        if c_indeg[v] == 0:
-                            bq.append(v)
 
-            for u in reversed(c_topo):
+            def _is_placement_block(bi: int) -> bool:
+                if blocks[bi]["bd"] is not None:
+                    return False
+                for m in blocks[bi]["members"]:
+                    it = self.nodes.get(m)
+                    if it is not None and it.node_type in ("place2dTexture", "place3dTexture"):
+                        return True
+                return False
+
+            def _port_rank_key(sb: int, db: int) -> tuple[float, str]:
+                """Return (top-to-bottom port y on destination block db, label) for sorting children."""
+                ws = b_wires_between.get((sb, db), [])
+                if ws:
+                    ys: list[float] = []
+                    for w in ws:
+                        dname = w.dst_port.node_item.node_name
+                        d_ly = blocks[db]["rel"].get(dname, (0.0, 0.0))[1]
+                        ys.append(d_ly + w.dst_port.y_offset)
+                    return (min(ys), blocks[sb]["label"])
+                return (blocks[sb]["orig_y"], blocks[sb]["label"])
+
+            # 1) Identify component sinks (rightmost root nodes, e.g. shadingEngine / material)
+            sinks = [i for i in comp if not [v for v in b_adj[i] if v in comp_set]]
+            if not sinks:
+                sinks = [max(comp, key=lambda i: (len(b_rev[i]), blocks[i]["orig_y"]))]
+            sinks.sort(key=lambda i: (0 if _is_layer_mixer_block(i) else 1, blocks[i]["orig_y"], blocks[i]["label"]))
+
+            # 2) Compute max distance from sinks (longest path upstream) for clean left-to-right DAG depth
+            dist_from_sink: dict[int, int] = {i: 0 for i in comp}
+            # Reverse topo order starting from sinks
+            out_deg = {i: sum(1 for v in b_adj[i] if v in comp_set) for i in comp}
+            rq = deque([i for i in comp if out_deg[i] == 0])
+            while rq:
+                v = rq.popleft()
+                for u in b_rev[v]:
+                    if u in comp_set:
+                        dist_from_sink[u] = max(dist_from_sink[u], dist_from_sink[v] + 1)
+                        out_deg[u] -= 1
+                        if out_deg[u] == 0:
+                            rq.append(u)
+
+            # 3) Build a strict parent-child spanning tree (each node owned by 1 primary parent).
+            #    For shared nodes (e.g. a base color file feeding both material & ColorCorrection),
+            #    attach it to the deepest parent (highest dist_from_sink) so wires always flow left->right
+            #    and never double-back; break ties by topmost destination port y_offset.
+            primary_parent: dict[int, int] = {}
+            primary_children: dict[int, list[int]] = defaultdict(list)
+            for u in comp:
                 outs = [v for v in b_adj[u] if v in comp_set]
-                if outs:
-                    c_depth[u] = min(c_depth[v] for v in outs) - 1
-
-            sorted_depths = sorted(set(c_depth.values()))
-            col_remap = {d_val: idx for idx, d_val in enumerate(sorted_depths)}
-            b_col_of = {i: col_remap[c_depth[i]] for i in comp}
-
-            c_columns: dict[int, list[int]] = defaultdict(list)
-            for i in comp:
-                c_columns[b_col_of[i]].append(i)
-
-            # Detect layered/multi-branch material trees feeding a blender/mixer or multi-input hub
-            mixer_candidates = [
-                i for i in comp if len([u for u in b_rev[i] if u in comp_set]) >= 2 and _is_layer_mixer_block(i)
-            ]
-            if not mixer_candidates and len(comp) >= 6:
-                multi_in = [i for i in comp if len([u for u in b_rev[i] if u in comp_set]) >= 2]
-                if multi_in:
-                    mixer_candidates = [max(multi_in, key=lambda i: (b_col_of[i], len(b_rev[i])))]
-
-            branch_y_gap = 130.0 if mixer_candidates else 56.0
-            if mixer_candidates:
-                hub = max(mixer_candidates, key=lambda i: (b_col_of[i], len(b_rev[i])))
-                in_edges_sorted: list[tuple[float, str, int]] = []
-                for sb in b_rev[hub]:
-                    if sb not in comp_set:
-                        continue
-                    ws = b_wires_between.get((sb, hub), [])
-                    min_py = min((w.dst_port.y_offset for w in ws), default=0.0)
-                    in_edges_sorted.append((min_py, blocks[sb]["label"], sb))
-                in_edges_sorted.sort()
-
-                assigned_branch: dict[int, int] = {}
-                for b_branch_idx, (_, _, seed_sb) in enumerate(in_edges_sorted):
-                    rq = deque([seed_sb])
-                    if seed_sb not in assigned_branch:
-                        assigned_branch[seed_sb] = b_branch_idx
-                    while rq:
-                        curr_b = rq.popleft()
-                        for up_b in b_rev[curr_b]:
-                            if up_b in comp_set and up_b != hub and up_b not in assigned_branch:
-                                assigned_branch[up_b] = b_branch_idx
-                                rq.append(up_b)
-                for i in comp:
-                    blocks[i]["branch_id"] = assigned_branch.get(i, -1)
-
-            c_out_wires: dict[int, list[WireItem]] = defaultdict(list)
-            for w in self.wires:
-                sb = node_to_block.get(w.src_port.node_item.node_name)
-                db = node_to_block.get(w.dst_port.node_item.node_name)
-                if sb in comp_set and db in comp_set and b_col_of[sb] < b_col_of[db]:
-                    c_out_wires[sb].append(w)
-
-            # Adaptive horizontal column gutters based on wire congestion between columns
-            max_c = max(c_columns.keys())
-            col_w = {c: max(blocks[i]["w"] for i in c_columns[c]) for c in c_columns}
-            col_x_start: dict[int, float] = {0: 0.0}
-            for c in range(max_c):
-                cross_count = sum(
-                    len(ws)
-                    for (sb, db), ws in b_wires_between.items()
-                    if sb in comp_set and db in comp_set and b_col_of[sb] <= c < b_col_of[db]
-                )
-                gap_x = min(260.0, max(150.0, 96.0 + cross_count * 9.0))
-                col_x_start[c + 1] = col_x_start[c] + col_w[c] + gap_x
-
-            macro_y_gap = 56.0
-            c_block_pos: dict[int, tuple[float, float]] = {}
-            for c in range(max_c, -1, -1):
-                idxs = c_columns.get(c, [])
-                if not idxs:
+                if not outs:
                     continue
+                outs.sort(key=lambda v: (-dist_from_sink[v], _port_rank_key(u, v)[0], blocks[v]["label"]))
+                p = outs[0]
+                primary_parent[u] = p
+                primary_children[p].append(u)
 
-                def _b_sort_key(bi: int) -> tuple[int, float, float, str]:
-                    br = blocks[bi]["branch_id"]
-                    br_rank = br if br >= 0 else 9999
-                    ws = [
-                        w
-                        for w in c_out_wires.get(bi, ())
-                        if node_to_block.get(w.dst_port.node_item.node_name) in c_block_pos
-                    ]
-                    if ws:
-                        ys = []
-                        for w in ws:
-                            dname = w.dst_port.node_item.node_name
-                            dbi = node_to_block[dname]
-                            d_by = c_block_pos[dbi][1]
-                            d_ly = blocks[dbi]["rel"][dname][1]
-                            ys.append(d_by + d_ly + w.dst_port.y_offset)
-                        return (br_rank, sum(ys) / len(ys), blocks[bi]["orig_y"], blocks[bi]["label"])
-                    return (br_rank, blocks[bi]["orig_y"], 0.0, blocks[bi]["label"])
+            # Sort every parent's children STRICTLY top-to-bottom by destination port y_offset
+            for p, ch_list in primary_children.items():
+                ch_list.sort(key=lambda sb: _port_rank_key(sb, p))
 
-                idxs.sort(key=_b_sort_key)
+            # 4) Recursive Tidy Subtree Layout (disjoint vertical band per subtree, zero crossings/overlap)
+            sibling_gap = 42.0
+            subtree_h_cache: dict[int, float] = {}
+            visiting_h: set[int] = set()
 
-                # Compute total height including branch gaps
-                col_h = 0.0
-                for k_idx, bi in enumerate(idxs):
-                    if k_idx > 0:
-                        prev_br = blocks[idxs[k_idx - 1]]["branch_id"]
-                        cur_br = blocks[bi]["branch_id"]
-                        gap = branch_y_gap if (prev_br != cur_br and (prev_br >= 0 or cur_br >= 0)) else macro_y_gap
-                        col_h += gap
-                    col_h += blocks[bi]["h"]
+            def _subtree_height(u: int) -> float:
+                if u in subtree_h_cache:
+                    return subtree_h_cache[u]
+                if u in visiting_h:
+                    return float(blocks[u]["h"])
+                visiting_h.add(u)
+                chs = primary_children.get(u, [])
+                if not chs:
+                    h_val = float(blocks[u]["h"])
+                else:
+                    total_ch = sum(_subtree_height(c) for c in chs) + sibling_gap * (len(chs) - 1)
+                    h_val = max(float(blocks[u]["h"]), total_ch)
+                visiting_h.discard(u)
+                subtree_h_cache[u] = h_val
+                return h_val
 
-                by = -col_h / 2.0
-                for k_idx, bi in enumerate(idxs):
-                    if k_idx > 0:
-                        prev_br = blocks[idxs[k_idx - 1]]["branch_id"]
-                        cur_br = blocks[bi]["branch_id"]
-                        by += branch_y_gap if (prev_br != cur_br and (prev_br >= 0 or cur_br >= 0)) else macro_y_gap
-                    bx = col_x_start[c] + (col_w[c] - blocks[bi]["w"])
-                    c_block_pos[bi] = (bx, by)
-                    by += blocks[bi]["h"]
+            c_block_pos: dict[int, tuple[float, float]] = {}
+            placed_y: set[int] = set()
+
+            def _place_subtree(u: int, right_x: float, top_y: float) -> None:
+                if u in placed_y:
+                    return
+                placed_y.add(u)
+                u_w = float(blocks[u]["w"])
+                u_h = float(blocks[u]["h"])
+                u_x = right_x - u_w
+                sub_h = _subtree_height(u)
+                chs = primary_children.get(u, [])
+                if not chs:
+                    c_block_pos[u] = (u_x, top_y + (sub_h - u_h) * 0.5)
+                    return
+
+                total_ch = sum(_subtree_height(c) for c in chs) + sibling_gap * (len(chs) - 1)
+                ch_top = top_y + (sub_h - total_ch) * 0.5
+                ch_centers: list[float] = []
+                for c in chs:
+                    ch_h = _subtree_height(c)
+                    h_gap = 86.0 if _is_placement_block(c) else 124.0
+                    _place_subtree(c, u_x - h_gap, ch_top)
+                    if c in c_block_pos:
+                        ch_centers.append(c_block_pos[c][1] + blocks[c]["h"] * 0.5)
+                    ch_top += ch_h + sibling_gap
+
+                if ch_centers:
+                    target_cy = (ch_centers[0] + ch_centers[-1]) * 0.5
+                    u_y = target_cy - u_h * 0.5
+                    # Clamp slightly within subtree band so parent stays cleanly anchored to its branch
+                    u_y = max(top_y, min(top_y + sub_h - u_h, u_y))
+                else:
+                    u_y = top_y + (sub_h - u_h) * 0.5
+                c_block_pos[u] = (u_x, u_y)
+
+            sink_top = 0.0
+            sink_gap = 90.0
+            for s in sinks:
+                _place_subtree(s, 0.0, sink_top)
+                sink_top += _subtree_height(s) + sink_gap
+
+            # Place any unreached cycle member safely below
+            for i in comp:
+                if i not in c_block_pos:
+                    c_block_pos[i] = (-float(blocks[i]["w"]), sink_top)
+                    sink_top += float(blocks[i]["h"]) + sibling_gap
+
+            # 5) Enforce left-to-right DAG clearance for secondary/shared edges (push src left if needed)
+            for _ in range(len(comp) + 1):
+                changed = False
+                for u in comp:
+                    if u not in c_block_pos:
+                        continue
+                    ux, uy = c_block_pos[u]
+                    uw = float(blocks[u]["w"])
+                    for v in b_adj[u]:
+                        if v not in comp_set or v not in c_block_pos:
+                            continue
+                        vx = c_block_pos[v][0]
+                        h_gap = 86.0 if _is_placement_block(u) else 124.0
+                        needed_x = vx - h_gap - uw
+                        if ux > needed_x + 1.0:
+                            c_block_pos[u] = (needed_x, uy)
+                            ux = needed_x
+                            changed = True
+                if not changed:
+                    break
 
             c_min_x = min(x for x, _ in c_block_pos.values())
             c_min_y = min(y for _, y in c_block_pos.values())
@@ -2525,6 +2986,7 @@ class GraphScene(QtWidgets.QGraphicsScene):
                 bd.setPos(ex, ey)
                 ex += bd._width + 36.0
 
+        self._realign_reroutes_after_layout()
         self._assign_wire_lanes()
         self.ensure_scene_rect_for_items()
         self.persist_layout_to_maya()
@@ -2828,6 +3290,19 @@ class GraphView(QtWidgets.QGraphicsView):
     def drawBackground(self, painter: QtGui.QPainter, rect: QtCore.QRectF) -> None:
         painter.fillRect(rect, self._grid_brush if self._zoom > 0.45 else self._solid_bg_brush)
 
+    def drawForeground(self, painter: QtGui.QPainter, rect: QtCore.QRectF) -> None:
+        gh = self._scene._snap_guide_h
+        gv = self._scene._snap_guide_v
+        if gh is None and gv is None:
+            return
+        pen = QtGui.QPen(QtGui.QColor(theme.ACCENT_BLUE), 1.0, QtCore.Qt.DashLine)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        if gh is not None:
+            painter.drawLine(QtCore.QPointF(rect.left(), gh), QtCore.QPointF(rect.right(), gh))
+        if gv is not None:
+            painter.drawLine(QtCore.QPointF(gv, rect.top()), QtCore.QPointF(gv, rect.bottom()))
+
     def event(self, ev: QtCore.QEvent) -> bool:
         # Intercept Tab before Qt focus navigation consumes it!
         if ev.type() == QtCore.QEvent.KeyPress and ev.key() == QtCore.Qt.Key_Tab:
@@ -2992,6 +3467,17 @@ class GraphView(QtWidgets.QGraphicsView):
         if key == QtCore.Qt.Key_S and not (mods & QtCore.Qt.ControlModifier):
             sel_nodes = [it for it in self._scene.selectedItems() if isinstance(it, NodeItem)]
             self._scene.solo_requested.emit(sel_nodes[0].node_name if sel_nodes else "")
+            event.accept()
+            return
+        if key == QtCore.Qt.Key_R and not (mods & (QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier)):
+            cursor_global = QtGui.QCursor.pos()
+            view_pos = self.viewport().mapFromGlobal(cursor_global)
+            scene_pos = self.mapToScene(view_pos)
+            self._scene.insert_reroute_at_cursor(scene_pos)
+            event.accept()
+            return
+        if key == QtCore.Qt.Key_G and not (mods & (QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier)):
+            self._scene.toggle_grid_snap()
             event.accept()
             return
         if not (mods & (QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier)):
@@ -3164,7 +3650,7 @@ class GraphView(QtWidgets.QGraphicsView):
             item = self.itemAt(pos)
             has_selected_nodes = any(isinstance(it, NodeItem) for it in self._scene.selectedItems())
             if not (item is None or item.isSelected() or (isinstance(item, BackdropItem) and has_selected_nodes)):
-                if isinstance(item, (NodeItem, BackdropItem)):
+                if isinstance(item, (NodeItem, BackdropItem, RerouteItem, WireItem)):
                     self._scene.clearSelection()
                     item.setSelected(True)
             self._close_rmb_menu()
@@ -3414,9 +3900,43 @@ class GraphView(QtWidgets.QGraphicsView):
         sel_nodes = [it for it in self._scene.selectedItems() if isinstance(it, NodeItem)]
         node_item = item if isinstance(item, NodeItem) else None
         backdrop_item = item if isinstance(item, BackdropItem) else None
+        wire_item = item if isinstance(item, WireItem) else None
+        reroute_item = item if isinstance(item, RerouteItem) else None
 
         radial: dict[str, MarkingMenuItem] = {}
         list_items: list[MarkingMenuItem] = []
+
+        if isinstance(reroute_item, RerouteItem):
+            sel_rrs = [it for it in self._scene.selectedItems() if isinstance(it, RerouteItem)]
+            targets_rr = sel_rrs if (reroute_item in sel_rrs and sel_rrs) else [reroute_item]
+            radial["S"] = MarkingMenuItem(
+                "Remove Pass Dot (Del)",
+                lambda rrs=list(targets_rr): self._scene.remove_reroutes(rrs),
+            )
+            list_items.append(
+                MarkingMenuItem(
+                    f"Remove Pass Dot ({len(targets_rr)})" if len(targets_rr) > 1 else "Remove Pass Dot (Del)",
+                    lambda rrs=list(targets_rr): self._scene.remove_reroutes(rrs),
+                )
+            )
+            return radial, list_items
+
+        if isinstance(wire_item, WireItem):
+            radial["N"] = MarkingMenuItem(
+                "Insert Pass / Reroute Dot (R)",
+                lambda w=wire_item, sp=scene_pos: self._scene.insert_reroute_on_wire(w, sp),
+            )
+            radial["S"] = MarkingMenuItem(
+                "Disconnect Wire (Del)",
+                lambda w=wire_item: (self._scene.clearSelection(), w.setSelected(True), self._scene.delete_selected()),
+            )
+            list_items.append(
+                MarkingMenuItem(
+                    "Insert Pass / Reroute Dot (R / Double-Click)",
+                    lambda w=wire_item, sp=scene_pos: self._scene.insert_reroute_on_wire(w, sp),
+                )
+            )
+            return radial, list_items
 
         if isinstance(node_item, NodeItem):
             target_for_bd = sel_nodes if (node_item in sel_nodes and len(sel_nodes) > 0) else [node_item]
@@ -3637,9 +4157,34 @@ class GraphView(QtWidgets.QGraphicsView):
 
         node_item = item if isinstance(item, NodeItem) else None
         backdrop_item = item if isinstance(item, BackdropItem) else None
+        wire_item = item if isinstance(item, WireItem) else None
+        reroute_item = item if isinstance(item, RerouteItem) else None
 
         menu = QtWidgets.QMenu(self)
-        if isinstance(node_item, NodeItem):
+        if isinstance(reroute_item, RerouteItem):
+            sel_rrs = [it for it in self._scene.selectedItems() if isinstance(it, RerouteItem)]
+            targets_rr = sel_rrs if (reroute_item in sel_rrs and sel_rrs) else [reroute_item]
+            act_rm_rr = QAction(
+                f"Remove Pass Dot ({len(targets_rr)})" if len(targets_rr) > 1 else "Remove Pass Dot (Del)",
+                menu,
+            )
+            act_rm_rr.triggered.connect(lambda _=False, rrs=list(targets_rr): self._scene.remove_reroutes(rrs))
+            menu.addAction(act_rm_rr)
+            return menu
+        elif isinstance(wire_item, WireItem):
+            act_ins_rr = QAction("Insert Pass / Reroute Dot (R / Double-Click)", menu)
+            act_ins_rr.triggered.connect(
+                lambda _=False, w=wire_item, sp=scene_pos: self._scene.insert_reroute_on_wire(w, sp)
+            )
+            menu.addAction(act_ins_rr)
+            menu.addSeparator()
+            act_disc = QAction("Disconnect Wire (Del)", menu)
+            act_disc.triggered.connect(
+                lambda _=False, w=wire_item: (self._scene.clearSelection(), w.setSelected(True), self._scene.delete_selected())
+            )
+            menu.addAction(act_disc)
+            return menu
+        elif isinstance(node_item, NodeItem):
             target_for_bd = sel_nodes if (node_item in sel_nodes and len(sel_nodes) > 0) else [node_item]
             act_bd_sel = QAction(
                 f"Create Backdrop Around Selected ({len(target_for_bd)})" if len(target_for_bd) > 1 else "Create Backdrop Around Node (Shift+B)",
@@ -3871,4 +4416,5 @@ class GraphView(QtWidgets.QGraphicsView):
             self.setViewportUpdateMode(QtWidgets.QGraphicsView.SmartViewportUpdate)
             self._scene.set_selection_deferred(False)
         self._release_lmb_inspector_defer()
+        self._scene._set_snap_guides(None, None)
         super().focusOutEvent(event)
