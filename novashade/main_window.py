@@ -1630,6 +1630,13 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         ):
             self._sync_timer.start()
             return
+        if (
+            self._sync_timer.isActive()
+            and self._pending_reason == "node_added"
+            and reason == "connection"
+        ):
+            self._sync_timer.start()
+            return
         self._pending_reason = reason
         self._sync_timer.start()
 
@@ -1695,17 +1702,47 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         reason = self._pending_reason
         self._pending_reason = ""
         if reason == "scene_new":
+            self._monitor.take_pending_added_nodes()
             self._reset_tabs_to_clean_state()
             self.material_panel.reload_groups()
             self.material_panel.refresh()
             self.set_status("New scene — reset graph tabs")
         elif reason == "scene_open":
+            self._monitor.take_pending_added_nodes()
             self._reset_tabs_to_clean_state()
             restored = self._restore_session_state()
             self.material_panel.reload_groups()
             self.material_panel.refresh()
             self.set_status("Restored scene session" if restored else "Scene opened")
+        elif reason == "node_added":
+            new_mats = self._monitor.take_pending_added_nodes()
+            self.material_panel.refresh()
+            if new_mats:
+                # Auto-graph newly created shelf/Maya materials into the active tab (Hypershade-style)
+                was_empty = not bool(self.graph_scene.nodes)
+                last_mat = new_mats[-1]
+                for mat in new_mats:
+                    if mat not in self.graph_scene.nodes:
+                        self.graph_scene.load_network([mat], append=True, include_upstream=True, include_downstream=True)
+                if was_empty:
+                    self.graph_view.frame_all()
+                item = self.graph_scene.nodes.get(last_mat)
+                if item is not None:
+                    self.graph_scene.clearSelection()
+                    item.setSelected(True)
+                    self.graph_view.centerOn(item)
+                    self.inspector_panel.inspect_node(last_mat, force=True)
+                self.set_status(f"Added new material to graph: {', '.join(new_mats)}")
+            else:
+                cur_node = self.inspector_panel._current_node
+                for view in self.iter_graph_views():
+                    view.scene().refresh_from_scene()  # type: ignore[union-attr]
+                if cur_node and maya_bridge._node_exists(cur_node):
+                    self.inspector_panel.inspect_node(cur_node, force=True)
+                elif cur_node:
+                    self.inspector_panel.inspect_node("", force=True)
         else:
+            self._monitor.take_pending_added_nodes()
             cur_node = self.inspector_panel._current_node
             self.material_panel.refresh()
             for view in self.iter_graph_views():

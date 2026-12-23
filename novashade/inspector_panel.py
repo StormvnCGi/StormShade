@@ -3645,7 +3645,7 @@ class QuickInspectorPanel(QtWidgets.QWidget):
             browse = QtWidgets.QPushButton("...")
             browse.setFixedSize(24, 21)
             browse.setStyleSheet("padding: 0px;")
-            browse.clicked.connect(lambda e=edit: self._browse_file(node, attr, e, emit_target))
+            browse.clicked.connect(lambda _=False, e=edit: self._browse_file(node, attr, e, emit_target))
             row.addWidget(browse)
             row_widgets.extend([edit, browse])
 
@@ -3843,10 +3843,12 @@ class QuickInspectorPanel(QtWidgets.QWidget):
             self.plug_changed.emit(emit_target)
 
     def _browse_file(self, node: str, attr: str, edit: QtWidgets.QLineEdit, emit_target: str) -> None:
+        cur = edit.text() or ""
+        start_dir = os.path.dirname(cur) if os.path.isfile(cur) else cur
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
             f"Select Texture for {node}",
-            edit.text() or "",
+            start_dir,
             "Images (*.png *.jpg *.jpeg *.tif *.tiff *.exr *.tx *.hdr *.tga);;All Files (*.*)",
         )
         if path:

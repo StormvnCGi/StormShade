@@ -2092,12 +2092,31 @@ def suppress_scene_monitor():
         _MONITOR_SUPPRESS_DEPTH = max(0, _MONITOR_SUPPRESS_DEPTH - 1)
 
 
+def is_material_node(node_name: str) -> bool:
+    """Return True if node_name is a shader/material node (surface, volume, or displacement)."""
+    import maya.cmds as cmds
+
+    if not _node_exists(node_name) or node_name in DEFAULT_BUILT_IN_MATERIALS:
+        return False
+    try:
+        ntype = cmds.nodeType(node_name)
+        if ntype in IGNORED_NODE_TYPES or ntype == "shadingEngine":
+            return False
+        for cls in ("shader/surface", "shader/volume", "shader/displacement"):
+            if cmds.getClassification(ntype, satisfies=cls):
+                return True
+        return False
+    except Exception:
+        return False
+
+
 class SceneMonitor:
-    """Lightweight OpenMaya 2.0 callback bridge for scene/undo/connection updates."""
+    """Lightweight OpenMaya 2.0 callback bridge for scene/undo/connection/new-material updates."""
 
     def __init__(self, on_change: Callable[[str], None]) -> None:
         self._on_change = on_change
         self._callback_ids: list[int] = []
+        self._pending_added_handles: list[Any] = []
         self._suppressed = False
         self._installed = False
 
@@ -2112,6 +2131,45 @@ class SceneMonitor:
             return tname not in IGNORED_NODE_TYPES
         except Exception:
             return True
+
+    def _on_node_added(self, node_mobj, *_) -> None:
+        if self._suppressed or _MONITOR_SUPPRESS_DEPTH > 0:
+            return
+        if not self._is_relevant_mobj(node_mobj):
+            return
+        try:
+            import maya.api.OpenMaya as om
+
+            self._pending_added_handles.append(om.MObjectHandle(node_mobj))
+            if len(self._pending_added_handles) > 60:
+                self._pending_added_handles = self._pending_added_handles[-60:]
+        except Exception:
+            return
+        self._emit("node_added")
+
+    def take_pending_added_nodes(self) -> list[str]:
+        """Resolve and clear pending newly-added material node names."""
+        handles = self._pending_added_handles
+        self._pending_added_handles = []
+        if not handles:
+            return []
+        try:
+            import maya.api.OpenMaya as om
+        except Exception:
+            return []
+        seen: set[str] = set()
+        mats: list[str] = []
+        for h in handles:
+            try:
+                if not h.isValid() or not h.isAlive():
+                    continue
+                name = om.MFnDependencyNode(h.object()).name()
+                if name and name not in seen and is_material_node(name):
+                    seen.add(name)
+                    mats.append(name)
+            except Exception:
+                continue
+        return mats
 
     def _on_node_removed(self, node_mobj, *_) -> None:
         if not self._is_relevant_mobj(node_mobj):
@@ -2139,6 +2197,9 @@ class SceneMonitor:
             )
             self._callback_ids.append(
                 om.MSceneMessage.addCallback(om.MSceneMessage.kAfterOpen, lambda *_: self._emit("scene_open"))
+            )
+            self._callback_ids.append(
+                om.MDGMessage.addNodeAddedCallback(self._on_node_added, "dependNode")
             )
             self._callback_ids.append(
                 om.MDGMessage.addNodeRemovedCallback(self._on_node_removed)
@@ -2197,6 +2258,7 @@ class SceneMonitor:
         except Exception:
             pass
         self._callback_ids.clear()
+        self._pending_added_handles.clear()
         self._installed = False
 
 

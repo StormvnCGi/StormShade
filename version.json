@@ -1,6 +1,6 @@
 {
-  "version": "1.064",
-  "changelog": "- Added virtual Bifrost/Houdini-style Pass / Reroute Dot nodes (RerouteItem) with zero Maya DG footprint — 100% safe for Redshift, Arnold, and V-Ray\n- Insert Pass dots with R key (hover or selected wire), Double-Click on a wire, or Right-Click menu; Delete removes dots while keeping Maya connections intact\n- Added Smart Flat-Wire Axis Snap + 24px Grid Snap with dashed alignment guides (G to toggle, hold Shift for free drag) and rigid multi-dot group snapping\n- Fixed multi-tab layout overwrite bug where inactive tabs could overwrite another tab's saved node, Backdrop, and reroute positions\n- Guaranteed Backdrop member nodes stay inside their Backdrop across multi-material loads and tab restores\n- Upgraded Auto Layout (L) to Port-Ordered Tidy DAG Tree layout so child nodes align strictly top-to-bottom under their parent ports, keep place2dTexture/place3dTexture tight, and realign Pass dots cleanly",
+  "version": "1.065",
+  "changelog": "- Fixed Inspector file browse (...) button on Image Name / tex0 attributes (e.g. RedshiftSprite) — QPushButton.clicked bool arg no longer overwrites the QLineEdit target; dialog now opens in the existing file's folder\n- Added automatic live-graphing for materials created from Maya's shelf or external commands (lambert, blinn, phong, standardSurface, RedshiftMaterial, etc.) via OpenMaya 2.0 MDGMessage.addNodeAddedCallback with MObjectHandle resolution\n- Fixed addNodeAddedCallback signature ('dependNode' nodeType argument) so SceneMonitor installs cleanly in Maya 2026\n- Auto-centers, selects, and opens the newly added material in the Inspector without clearing existing nodes in the active tab",
   "download_url": "",
   "sha256": ""
 }
