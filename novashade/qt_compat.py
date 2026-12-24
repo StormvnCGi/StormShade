@@ -107,6 +107,7 @@ class NodeMmbDragSession:
     _allow_canvas_drop: bool = False
     _badge: QtWidgets.QLabel | None = None
     _host_win: QtWidgets.QWidget | None = None
+    _storm_root: QtWidgets.QWidget | None = None
     _hovered_target: Any = None
     _cursor_overridden: bool = False
     _expand_timer: QtCore.QTimer | None = None
@@ -196,6 +197,16 @@ class NodeMmbDragSession:
 
         host_win = host_widget.window() if host_widget is not None else QtWidgets.QApplication.activeWindow()
         cls._host_win = host_win
+        # Track the StormShade panel root (NOT Maya's full main window when docked!)
+        # so docked Maya panels like Attribute Editor / Render Setup are treated as external drop targets.
+        storm_root = host_widget
+        cur_root = host_widget
+        while cur_root is not None:
+            if type(cur_root).__name__ == "NovaShadeWindow" or cur_root.objectName() == "StormvnHypershadeWorkspaceControl":
+                storm_root = cur_root
+                break
+            cur_root = cur_root.parentWidget()
+        cls._storm_root = storm_root
         if host_win is not None and shiboken.isValid(host_win):
             badge = QtWidgets.QLabel(host_win)
             badge.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
@@ -268,6 +279,7 @@ class NodeMmbDragSession:
         target = None
         is_canvas = False
         is_list_group = False
+        is_external = False
         if attr_row is not None and attr_row.can_accept_mmb_node(cls._src_node):
             target = attr_row
         elif inspect_header is not None:
@@ -278,6 +290,8 @@ class NodeMmbDragSession:
         elif cls._allow_canvas_drop and canvas_target is not None:
             target = canvas_target
             is_canvas = True
+        elif cls._find_external_drop_widget(global_pos) is not None:
+            is_external = True
 
         if target is not cls._hovered_target:
             if cls._hovered_target is not None and shiboken.isValid(cls._hovered_target):
@@ -299,15 +313,223 @@ class NodeMmbDragSession:
                 pass
 
         if cls._cursor_overridden:
-            if target is None:
-                want = QtCore.Qt.ClosedHandCursor
-            elif is_canvas or is_list_group:
+            if target is not None:
+                want = QtCore.Qt.DragCopyCursor if (is_canvas or is_list_group) else QtCore.Qt.DragLinkCursor
+            elif is_external:
                 want = QtCore.Qt.DragCopyCursor
             else:
-                want = QtCore.Qt.DragLinkCursor
+                want = QtCore.Qt.ClosedHandCursor
             cur_override = QtWidgets.QApplication.overrideCursor()
             if cur_override is None or cur_override.shape() != want:
                 QtWidgets.QApplication.changeOverrideCursor(want)
+
+    @classmethod
+    def _is_inside_host(cls, widget: QtWidgets.QWidget | None) -> bool:
+        root = cls._storm_root if (cls._storm_root is not None and shiboken.isValid(cls._storm_root)) else cls._host_win
+        if widget is None or root is None or not shiboken.isValid(root):
+            return False
+        cur = widget
+        while cur is not None:
+            if cur is root:
+                return True
+            cur = cur.parentWidget()
+        return False
+
+    @classmethod
+    def _find_external_drop_widget(cls, global_pos: QtCore.QPoint) -> QtWidgets.QWidget | None:
+        w = QtWidgets.QApplication.widgetAt(global_pos)
+        if w is None or cls._is_inside_host(w):
+            return None
+        cur = w
+        while cur is not None:
+            if cur.acceptDrops():
+                return cur
+            cur = cur.parentWidget()
+        return None
+
+    @classmethod
+    def _try_connect_maya_ae_widget(cls, widget: QtWidgets.QWidget, src_node: str, global_pos: QtCore.QPoint) -> bool:
+        """Directly resolve Maya AE / PropertyEditor control plug and connect src_node -> dst_plug."""
+        try:
+            import maya.cmds as cmds
+            from maya import OpenMayaUI as omui
+            from . import maya_bridge
+        except Exception:
+            return False
+
+        obj_name = widget.objectName() or ""
+        prefix_map = (
+            ("attrColorSliderGrp", cmds.attrColorSliderGrp),
+            ("attrFieldSliderGrp", cmds.attrFieldSliderGrp),
+            ("attrNavigationControlGrp", cmds.attrNavigationControlGrp),
+            ("attrFieldGrp", cmds.attrFieldGrp),
+        )
+        matched_fn = None
+        for prefix, fn in prefix_map:
+            if obj_name.startswith(prefix):
+                matched_fn = fn
+                break
+        if matched_fn is None:
+            return False
+
+        try:
+            ptr_vals = shiboken.getCppPointer(widget)
+            ptr = ptr_vals[0] if isinstance(ptr_vals, (tuple, list)) else int(ptr_vals)
+            full_name = omui.MQtUtil.fullName(int(ptr))
+            if not full_name:
+                return False
+            dst_plug = matched_fn(full_name, q=True, attribute=True)
+        except Exception:
+            return False
+
+        if not dst_plug or "." not in str(dst_plug):
+            return False
+        dst_node, dst_attr = str(dst_plug).split(".", 1)
+        src_attr = maya_bridge.get_best_output_attr(src_node)
+        if not src_attr:
+            return False
+
+        try:
+            options = maya_bridge.get_channel_picker_options(src_node, src_attr, dst_node, dst_attr)
+            if options:
+                menu = QtWidgets.QMenu()
+                for actual_attr, label in options:
+                    act = QAction(label, menu)
+                    act.triggered.connect(
+                        lambda _=False, a=actual_attr: maya_bridge.connect_plugs(src_node, a, dst_node, dst_attr)
+                    )
+                    menu.addAction(act)
+                if hasattr(menu, "exec"):
+                    menu.exec(global_pos)
+                else:
+                    menu.exec_(global_pos)
+                return True
+
+            ok, _msg = maya_bridge.connect_plugs(src_node, src_attr, dst_node, dst_attr)
+            if ok:
+                return True
+        except Exception:
+            pass
+        return False
+
+    @classmethod
+    def _try_connect_render_setup_override(cls, widget: QtWidgets.QWidget, src_node: str) -> bool:
+        """Directly assign src_node to a Render Setup ShaderOverride when dropped onto its Property Editor."""
+        cur = widget
+        pe_win = None
+        while cur is not None:
+            nm = cur.objectName() or ""
+            cn = type(cur).__name__
+            if cn == "PropertyEditor" or "MayaPropertyEditorWindow" in nm:
+                pe_win = cur
+                break
+            cur = cur.parentWidget()
+        if pe_win is None:
+            return False
+
+        # Read the active override name from Property Editor's NameLineEdit
+        ov_name = ""
+        for le in pe_win.findChildren(QtWidgets.QLineEdit):
+            if type(le).__name__ == "NameLineEdit" and le.isVisible():
+                ov_name = (le.text() or "").strip()
+                break
+
+        try:
+            import maya.cmds as cmds
+            import maya.app.renderSetup.model.renderSetup as renderSetup
+        except Exception:
+            return False
+
+        if not cmds.objExists(src_node):
+            return False
+
+        def _walk_overrides(col):
+            for o in col.getOverrides():
+                yield o
+            for sub in col.getCollections():
+                yield from _walk_overrides(sub)
+
+        try:
+            rs = renderSetup.instance()
+            target_ov = None
+            for layer in rs.getRenderLayers():
+                for col in layer.getCollections():
+                    for ov in _walk_overrides(col):
+                        if type(ov).__name__ == "ShaderOverride":
+                            if ov_name and ov.name() == ov_name:
+                                target_ov = ov
+                                break
+                            if target_ov is None:
+                                target_ov = ov
+                    if target_ov is not None and ov_name and target_ov.name() == ov_name:
+                        break
+                if target_ov is not None and ov_name and target_ov.name() == ov_name:
+                    break
+            if target_ov is not None and hasattr(target_ov, "setShader"):
+                if not ov_name or target_ov.name() == ov_name:
+                    target_ov.setShader(src_node)
+                    return True
+        except Exception:
+            pass
+        return False
+
+    @classmethod
+    def _dispatch_external_drop(cls, src_node: str, global_pos: QtCore.QPoint) -> bool:
+        w = QtWidgets.QApplication.widgetAt(global_pos)
+        if w is None or not src_node:
+            return False
+
+        # First: directly connect onto Maya Attribute Editor / Render Layer Property Editor plug controls
+        cur_ae = w
+        while cur_ae is not None:
+            if shiboken.isValid(cur_ae) and cls._try_connect_maya_ae_widget(cur_ae, src_node, global_pos):
+                return True
+            cur_ae = cur_ae.parentWidget()
+
+        # Second: directly assign shader to Render Setup ShaderOverride Property Editor
+        if cls._try_connect_render_setup_override(w, src_node):
+            return True
+
+        mime = QtCore.QMimeData()
+        raw = src_node.encode("utf-8")
+        mime.setText(src_node)
+        mime.setData("text/plain", raw)
+        mime.setData(STORMVN_NODE_MIME, raw)
+        mime.setData("application/x-maya-data", raw)
+
+        actions = QtCore.Qt.CopyAction | QtCore.Qt.MoveAction | QtCore.Qt.LinkAction
+        btns = QtCore.Qt.MiddleButton
+        mods = QtWidgets.QApplication.keyboardModifiers()
+
+        cur = w
+        while cur is not None:
+            if shiboken.isValid(cur) and cur.acceptDrops():
+                lp = cur.mapFromGlobal(global_pos)
+                pt = QtCore.QPointF(lp) if PYSIDE_VERSION >= 6 else lp
+                try:
+                    ev_enter = QtGui.QDragEnterEvent(lp if PYSIDE_VERSION < 6 else lp, actions, mime, btns, mods)
+                    QtWidgets.QApplication.sendEvent(cur, ev_enter)
+                    if ev_enter.isAccepted():
+                        ev_move = QtGui.QDragMoveEvent(lp, actions, mime, btns, mods)
+                        QtWidgets.QApplication.sendEvent(cur, ev_move)
+                        ev_drop = QtGui.QDropEvent(pt, QtCore.Qt.CopyAction, mime, btns, mods)
+                        QtWidgets.QApplication.sendEvent(cur, ev_drop)
+                        if ev_drop.isAccepted():
+                            return True
+                except Exception:
+                    pass
+                # Fallback: direct text injection for Maya QLineEdit drop targets (e.g. AE / Render Setup field)
+                if isinstance(cur, QtWidgets.QLineEdit) and not cur.isReadOnly():
+                    try:
+                        cur.setFocus(QtCore.Qt.OtherFocusReason)
+                        cur.setText(src_node)
+                        cur.editingFinished.emit()
+                        cur.returnPressed.emit()
+                        return True
+                    except Exception:
+                        pass
+            cur = cur.parentWidget()
+        return False
 
     @classmethod
     def finish(cls, global_pos: QtCore.QPoint) -> bool:
@@ -323,6 +545,9 @@ class NodeMmbDragSession:
             if (list_group_target is not None and list_group_target.can_accept_mmb_group_drop(src_node, global_pos))
             else None
         )
+        ext_target = None
+        if valid_row is None and inspect_header is None and valid_list is None and not (allow_canvas and canvas_target is not None):
+            ext_target = cls._find_external_drop_widget(global_pos)
         cls.cancel()
 
         if valid_row is not None:
@@ -354,6 +579,13 @@ class NodeMmbDragSession:
                 lambda c=canvas_target, s=src_node, gp=gpos, m=mods: (
                     c.handle_mmb_canvas_drop(s, gp, m) if shiboken.isValid(c) else None
                 ),
+            )
+            return True
+        if ext_target is not None:
+            gpos = QtCore.QPoint(global_pos)
+            QtCore.QTimer.singleShot(
+                0,
+                lambda s=src_node, gp=gpos: cls._dispatch_external_drop(s, gp),
             )
             return True
         return False
@@ -395,6 +627,7 @@ class NodeMmbDragSession:
                 pass
             cls._cursor_overridden = False
         cls._host_win = None
+        cls._storm_root = None
         cls._src_node = ""
         cls._trigger_button = QtCore.Qt.MiddleButton
         cls._allow_canvas_drop = False

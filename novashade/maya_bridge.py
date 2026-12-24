@@ -1361,6 +1361,29 @@ def delete_duplicate_shading_networks(selected_only: bool = False) -> int:
             return 0
 
 
+def clear_maya_selection() -> None:
+    """Clear active Maya selection without polluting the undo queue or triggering SceneMonitor."""
+    import maya.cmds as cmds
+
+    prev_undo = False
+    try:
+        if not (cmds.ls(selection=True) or []):
+            return
+        prev_undo = bool(cmds.undoInfo(q=True, stateWithoutFlush=True))
+        if prev_undo:
+            cmds.undoInfo(stateWithoutFlush=False)
+        with suppress_scene_monitor():
+            cmds.select(clear=True)
+    except Exception:
+        pass
+    finally:
+        if prev_undo:
+            try:
+                cmds.undoInfo(stateWithoutFlush=True)
+            except Exception:
+                pass
+
+
 def open_in_maya_attribute_editor(node_name: str) -> None:
     import maya.cmds as cmds
     import maya.mel as mel
@@ -1578,11 +1601,13 @@ def get_plug_info(node: str, attr: str) -> dict[str, Any]:
         except Exception:
             is_writable = False
 
-    # Never call cmds.getAttr() on outputs, connected inputs, shadingEngine plugs, or message plugs
-    # (avoids forcing Maya DG software compute during live Redshift RenderView / IPR).
+    # Never call cmds.getAttr() on outputs, connected inputs, shader plugs, or message plugs
+    # (avoids forcing Maya DG software compute during live Redshift RenderView / IPR),
+    # while still reading safe scalar/bool/enum/string attributes on shadingEngine (e.g. rsMaterialId).
+    _safe_sg_types = ("long", "short", "byte", "bool", "enum", "float", "double", "doubleLinear", "doubleAngle", "string")
     skip_eval = (
         is_connected
-        or node_type == "shadingEngine"
+        or (node_type == "shadingEngine" and attr_type not in _safe_sg_types)
         or attr in _DIRECT_SHADER_DST_ATTRS
         or attr_type in ("message", "generic", "")
         or not is_writable

@@ -3680,6 +3680,13 @@ class GraphView(QtWidgets.QGraphicsView):
                     event.accept()
                     return
             if hit is None:
+                # Immediately claim keyboard focus & clear Maya selection so typing hotkeys
+                # never leaks into Outliner inline rename or external Maya commands.
+                fw = QtWidgets.QApplication.focusWidget()
+                if fw is not None and fw is not self and isinstance(fw, QtWidgets.QLineEdit):
+                    fw.clearFocus()
+                self.setFocus(QtCore.Qt.MouseFocusReason)
+                maya_bridge.clear_maya_selection()
                 self._rubber_banding = True
                 self._scene.set_selection_deferred(True)
             elif isinstance(hit, (NodeItem, BackdropItem)):
@@ -4395,7 +4402,9 @@ class GraphView(QtWidgets.QGraphicsView):
         if event.reason() != QtCore.Qt.PopupFocusReason:
             self._close_rmb_menu()
         if NodeMmbDragSession.is_active():
-            NodeMmbDragSession.cancel()
+            trig = NodeMmbDragSession._trigger_button
+            if not (QtWidgets.QApplication.mouseButtons() & trig):
+                NodeMmbDragSession.cancel()
         self._mmb_drag_node = None
         self._panning = False
         self._pan_button = None

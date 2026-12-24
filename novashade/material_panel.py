@@ -304,7 +304,9 @@ class _DraggableMaterialList(QtWidgets.QListWidget):
 
     def focusOutEvent(self, event: QtGui.QFocusEvent) -> None:
         if NodeMmbDragSession.is_active():
-            NodeMmbDragSession.cancel()
+            trig = NodeMmbDragSession._trigger_button
+            if not (QtWidgets.QApplication.mouseButtons() & trig):
+                NodeMmbDragSession.cancel()
         self._drag_item = None
         self._drag_button = None
         super().focusOutEvent(event)
