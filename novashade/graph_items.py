@@ -1474,6 +1474,9 @@ class NodeItem(QtWidgets.QGraphicsItem):
         scene = self.scene()
         if scene is not None and hasattr(scene, "rebind_wires_for_node"):
             scene.rebind_wires_for_node(self)
+            upd = getattr(scene, "_virtual_wire_inplace_updater", None) or getattr(scene, "_virtual_wire_updater", None)
+            if upd is not None and not getattr(scene, "_in_vw_update", False):
+                upd()
         else:
             self._update_all_wires()
 
@@ -1548,6 +1551,10 @@ class NodeItem(QtWidgets.QGraphicsItem):
         for p in self.all_ports():
             for w in p.wires:
                 w.update_path()
+        sc = self.scene()
+        upd = getattr(sc, "_virtual_wire_inplace_updater", None) or getattr(sc, "_virtual_wire_updater", None)
+        if upd is not None and not getattr(sc, "_in_vw_update", False):
+            upd()
 
     def boundingRect(self) -> QtCore.QRectF:
         return self._bounding_rect
@@ -1788,6 +1795,7 @@ class NodeItem(QtWidgets.QGraphicsItem):
                 painter.drawRoundedRect(
                     self._card_rect.adjusted(0.8, 0.8, -0.8, -0.8), CARD_RADIUS, CARD_RADIUS
                 )
+                self._paint_port_dots_on_top(painter)
             return
 
         if self._baked_pixmap is None or (
@@ -1811,6 +1819,27 @@ class NodeItem(QtWidgets.QGraphicsItem):
             painter.setPen(res["border_pen_selected"])
             painter.setBrush(QtCore.Qt.NoBrush)
             painter.drawRoundedRect(self._card_rect.adjusted(0.8, 0.8, -0.8, -0.8), CARD_RADIUS, CARD_RADIUS)
+            self._paint_port_dots_on_top(painter)
+
+    def _paint_port_dots_on_top(self, painter: QtGui.QPainter) -> None:
+        """Re-draw round port dots above the selection border using their exact native PortItem.paint()."""
+        res = _get_paint_res()
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        self.other_in_port.paint(painter, res)
+        self.other_out_port.paint(painter, res)
+        if not self.collapsed:
+            for p in self.input_ports.values():
+                r = PORT_RADIUS + (1.2 if (p._hovered or p._snap_highlight) else 0.0)
+                col = QtGui.QColor("#7CE8FF") if p._snap_highlight else QtGui.QColor(theme.get_port_color(p.data_type))
+                painter.setPen(res["port_snap_ring_pen"] if p._snap_highlight else res["port_outline_pen"])
+                painter.setBrush(col)
+                painter.drawEllipse(p.socket_local_pos(), r, r)
+            for p in self.output_ports.values():
+                r = PORT_RADIUS + (1.2 if (p._hovered or p._snap_highlight) else 0.0)
+                col = QtGui.QColor("#7CE8FF") if p._snap_highlight else QtGui.QColor(theme.get_port_color(p.data_type))
+                painter.setPen(res["port_snap_ring_pen"] if p._snap_highlight else res["port_outline_pen"])
+                painter.setBrush(col)
+                painter.drawEllipse(p.socket_local_pos(), r, r)
 
     def _paint_card_shapes(self, painter: QtGui.QPainter) -> None:
         res = _get_paint_res()

@@ -1,12 +1,54 @@
 # StormShade — Modern Shader Graph for Maya (Redshift Edition)
-<img width="2557" height="1389" alt="image" src="https://github.com/user-attachments/assets/46161a92-e464-4a03-ad43-f64de875231f" />
-
 
 A lightweight, high-FPS, standalone Hypershade replacement for **Autodesk Maya 2022–2026** (`PySide6` / `PySide2` + `OpenMaya 2.0`), built by **Stormvn** with **Redshift** as the default workflow — zero external dependencies, zero AEtemplate lag, and **1-click online auto-updates**.
 
-> **Version:** `v1.03` · **Compatibility:** Maya 2022–2026 (Windows) · **Renderers:** Redshift (default), Arnold, V-Ray, OpenPBR, StandardSurface, Lambert/Blinn/Phong · **Guide:** [Tiếng Việt / English INSTALL_GUIDE.md](INSTALL_GUIDE.md)
+> **Version:** `v2.0.0` · **Compatibility:** Maya 2022–2026 (Windows) · **Renderers:** Redshift (default), StormRender, Arnold, V-Ray, OpenPBR, StandardSurface, Lambert/Blinn/Phong · **Guide:** [Tiếng Việt / English INSTALL_GUIDE.md](INSTALL_GUIDE.md)
 
 <img width="2214" height="1093" alt="StormShade Full Interface" src="https://github.com/user-attachments/assets/f76760ba-7ec7-458a-9dd1-d5c60ccbbbb5" />
+
+---
+
+## StormShade v2.0.0 — Major Release
+
+### What's New (since `v1.066`)
+
+#### Hierarchical Groups & SubGroups (Houdini / MaterialX Style)
+- **100% UI-Only Group Hierarchy (`Root ▸ Group ▸ SubGroup`):** Stored in Maya scene `fileInfo` (`novashade_groups`) with **zero extra DG nodes** — completely clean for Redshift, StormRender, Arnold, and V-Ray.
+- **Pure MaterialX `Root` Canvas:** Displays top-level Group container cards with amber `Root` accent, synced 1–1 with the left **`SCENE MATERIALS`** panel.
+- **Directional Marking Menu & Navigation:** Hold RMB for quick actions (**`W`** = `Out Group` / `Out Sub`, **`E`** = `Go In Sub` / `Go In Group` / `Go to Source`), custom Group colors, Undo/Redo support, and strict ownership on drag.
+- **Virtual Pass Dots & Live Wires:** Smooth in-place virtual wire updates across Group/SubGroup boundaries and Display Modes `1 / 2 / 3`.
+
+<p align="center">
+  <img src="docs/v2_root_groups.png" alt="StormShade v2.0 Root Level Groups" width="860" />
+</p>
+
+#### Cross-Group Reference / Link System
+- **Bi-Directional `Auto-Link` Cards:** Automatically discovers and renders both **incoming** (`local → external`) and **outgoing** (`external → local`) wires across Groups so intermediate nodes never appear disconnected.
+- **Manual `Add Reference / Link...` with Live Search:** Filter nodes across other Groups and ungrouped **`[Scene]`** materials/`shadingEngine`s with keyboard navigation (`↑`/`↓`, `Enter`, double-click) — PySide2 & PySide6 compatible (`exec_dialog`).
+- **Input-Only `shadingEngine` References:** Properly exposes `surfaceShader`, `displacementShader`, and `volumeShader` inputs (no fake `outColor`), supports wiring, full Inspector editing, and **`Replace Reference Target...`** in place.
+- **Custom Input & Output Ports on References:** Right-click any Reference card → **`Add Input Port...`** / **`Add Output Port...`** to expose any connectable Maya attribute (persisted in scene `fileInfo`).
+- **Mode 2 (`Connected Only`) Virtual Wire Preservation:** Ports wired via Group boundaries, `SubGroup`s, or `ReferenceNodeItem`s remain visible when collapsing nodes to Mode 2.
+
+<p align="center">
+  <img src="docs/v2_reference_links.png" alt="StormShade v2.0 Bi-Directional Auto-Link References" width="860" />
+</p>
+
+<p align="center">
+  <img src="docs/v2_group_graph.png" alt="StormShade v2.0 Group Graph with Redshift & Auto-Links" width="860" />
+</p>
+
+#### Inspector, Renderer Parity & UX Polish
+- **Auto-Detected Renderer Sections:** Automatically exposes Redshift, StormRender, Arnold, and V-Ray sections (including `Material ID`s) on `shadingEngine` nodes.
+- **`StormMaterial` Presets & `StormNoise` Visual Picker:** Full Preset menu support and interactive noise thumbnail grid matching Maya AE.
+- **Smart File Path Browse Icon:** Monochrome Maya-style folder button next to `vdbPath`, `fileTextureName`, HDRI, and other path attributes with smart file filters (`*.vdb`, `*.exr`/`*.hdr`, images).
+- **Maya / USD UFE Selection Sync:** Seamless selection/clear synchronization between StormShade and Maya Viewport/Outliner including USD prim materials.
+- **UI & Performance Polish:** Maya-native neutral gray chrome (`Saturation = 0`), non-collapsible Material Panel splitter (`200–420 px`), `DeviceCoordinateCache` on Group/Boundary/Reference cards, and debounced `fileInfo` saves for smooth 60fps panning & dragging.
+
+### How to Install / Update
+- **Already on `v1.02+` (including `v1.066`)?** Open **`Help → Check for Updates...`** inside StormShade and click **`Update Now`**.
+- **New install:** Download **`StormShade_v2.0.0.zip`**, extract to any permanent writable folder, and drag-and-drop **`install_to_maya.py`** into the Maya Viewport.
+
+**Full Changelog**: https://github.com/StormvnCGi/StormShade/compare/v1.066...v2.0.0
 
 ---
 ## StormShade v1.04

@@ -118,8 +118,8 @@ QToolButton:pressed, QPushButton:pressed {{
 }}
 
 QToolButton:checked {{
-    background-color: #4B89B8;
-    border-color: #63A3D4;
+    background-color: #626262;
+    border-color: #828282;
     color: #FFFFFF;
 }}
 
@@ -142,8 +142,8 @@ QToolBar QToolButton:pressed {{
 }}
 
 QToolBar QToolButton:checked {{
-    background-color: #3D78A8;
-    border-color: #5B9CD1;
+    background-color: #626262;
+    border-color: #828282;
     color: #FFFFFF;
 }}
 
@@ -154,16 +154,16 @@ QToolBar QToolButton#SoloBtn:checked {{
 }}
 
 QPushButton#PrimaryBtn, QToolButton#PrimaryBtn, QToolBar QToolButton#PrimaryBtn {{
-    background-color: #4B89B8;
-    border: 1px solid #63A3D4;
+    background-color: #5C5C5C;
+    border: 1px solid #787878;
     color: #FFFFFF;
     font-weight: 600;
     padding: 4px 10px 4px 8px;
 }}
 
 QPushButton#PrimaryBtn:hover, QToolButton#PrimaryBtn:hover, QToolBar QToolButton#PrimaryBtn:hover {{
-    background-color: #5897C8;
-    border-color: #77B3E2;
+    background-color: #6B6B6B;
+    border-color: #8C8C8C;
 }}
 
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{

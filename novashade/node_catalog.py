@@ -516,6 +516,179 @@ SMART_PORTS: dict[str, dict[str, list[str]]] = {
         "in": ["textureX", "textureY", "textureZ", "scale", "blend"],
         "out": ["outColor"],
     },
+    # StormRender (Hypershade MPxNode suite)
+    "StormTriplanar": {
+        "in": ["imageX", "imageY", "imageZ", "space", "scale", "blend"],
+        "out": ["outColor", "outAlpha"],
+    },
+    "StormUVProjection": {
+        "in": ["projectionType", "space", "scale", "offset", "rotation"],
+        "out": ["outUV"],
+    },
+    "StormBump": {
+        "in": ["input", "inputType", "heightScale", "flipY", "normalInput"],
+        "out": ["outNormal"],
+    },
+    "StormNormal": {
+        "in": ["input", "strength", "flipY"],
+        "out": ["outNormal"],
+    },
+    "StormBumpBlender": {
+        "in": ["baseInput", "bumpInput0", "bumpWeight0", "bumpInput1", "bumpWeight1", "bumpInput2", "bumpWeight2"],
+        "out": ["outNormal"],
+    },
+    "StormDisplacement": {
+        "in": ["texMap", "mode", "scale", "midLevel"],
+        "out": ["outDisplacement", "outVector"],
+    },
+    "StormDisplacementBlender": {
+        "in": ["baseInput", "displaceInput0", "displaceWeight0", "displaceInput1", "displaceWeight1"],
+        "out": ["outDisplacement"],
+    },
+    "StormRoundCorners": {
+        "in": ["radius", "samples", "sameObjectOnly", "mode", "normalInput"],
+        "out": ["outNormal"],
+    },
+    "StormRaySwitch": {
+        "in": ["cameraColor", "reflectionColor", "refractionColor", "shadowColor", "giColor"],
+        "out": ["outColor"],
+    },
+    "StormShaderSwitch": {
+        "in": ["selector", "shader0", "shader1", "shader2", "shader3"],
+        "out": ["outColor"],
+    },
+    "StormRandomMaterialSwitch": {
+        "in": ["mode", "seed", "shader0", "shader1", "shader2", "shader3"],
+        "out": ["outColor"],
+    },
+    "StormRandomColorSwitch": {
+        "in": ["mode", "seed", "color0", "color1", "color2", "color3"],
+        "out": ["outColor"],
+    },
+    "StormStoreToAOV": {
+        "in": ["beautyInput", "aovInput0", "aovName0", "aovInput1", "aovName1"],
+        "out": ["outColor"],
+    },
+    "StormState": {
+        "in": [],
+        "out": ["outPosition", "outNormal", "outGeoNormal", "outRayDirection", "outUV", "outRayLength", "outObjectID"],
+    },
+    "StormContour": {
+        "in": ["lineColor", "lineWidth", "normalThreshold", "depthThreshold"],
+        "out": ["outColor", "outMask"],
+    },
+    "StormDistorter": {
+        "in": ["input", "distort", "amount", "mode"],
+        "out": ["outColor"],
+    },
+    "StormOSL": {
+        "in": ["oslFilePath", "inputColor", "inputFloat"],
+        "out": ["outColor", "outFloat"],
+    },
+    "StormColorCorrect": {
+        "in": ["input", "hueShift", "saturation", "gamma", "contrast", "gain", "exposure"],
+        "out": ["outColor"],
+    },
+    "StormColorLayer": {
+        "in": ["baseColor", "layerColor", "layerMask", "blendMode"],
+        "out": ["outColor"],
+    },
+    "StormColorComposite": {
+        "in": ["baseColor", "blendColor", "alpha", "blendMode"],
+        "out": ["outColor"],
+    },
+    "StormColorSplitter": {
+        "in": ["input"],
+        "out": ["outR", "outG", "outB", "outA"],
+    },
+    "StormColorMaker": {
+        "in": ["red", "green", "blue", "alpha"],
+        "out": ["outColor"],
+    },
+    "StormColorToHSV": {
+        "in": ["input"],
+        "out": ["outHue", "outSaturation", "outValue", "outHSV"],
+    },
+    "StormHSVToColor": {
+        "in": ["hue", "saturation", "value"],
+        "out": ["outColor"],
+    },
+    "StormColorMath": {
+        "in": ["operation", "input1", "input2", "clampMin", "clampMax"],
+        "out": ["outColor"],
+    },
+    "StormAmbientOcclusion": {
+        "in": ["bright", "dark", "spread", "maxDistance", "samples", "invert"],
+        "out": ["outColor"],
+    },
+    "StormCurvature": {
+        "in": ["mode", "radius", "samples", "contrast", "outputMin", "outputMax"],
+        "out": ["outColor", "outFloat"],
+    },
+    "StormFresnel": {
+        "in": ["facingColor", "perpColor", "ior", "falloff", "invert", "bumpInput"],
+        "out": ["outColor", "outFloat"],
+    },
+    "StormNoise": {
+        "in": ["noiseType", "color1", "color2", "scale", "octaves", "brightness", "contrast", "space"],
+        "out": ["outColor", "outAlpha"],
+    },
+    "StormTextureSampler": {
+        "in": ["filePath", "colorSpace", "uvScale", "uvOffset", "uvRotate"],
+        "out": ["outColor", "outAlpha"],
+    },
+    "StormFlakes": {
+        "in": ["scale", "density", "normalRandomness", "seed", "space"],
+        "out": ["outNormal", "outMask"],
+    },
+    "StormScratches": {
+        "in": ["scale", "density", "length", "width", "seed"],
+        "out": ["outColor", "outMask"],
+    },
+    "StormTiles": {
+        "in": ["tileColor1", "tileColor2", "groutColor", "groutWidth", "repeatUV"],
+        "out": ["outColor", "outMask"],
+    },
+    "StormBrick": {
+        "in": ["brickColor1", "brickColor2", "mortarColor", "mortarWidth", "repeatUV"],
+        "out": ["outColor", "outMask"],
+    },
+    "StormPavement": {
+        "in": ["stoneColor1", "stoneColor2", "gapColor", "gapWidth", "scale", "seed"],
+        "out": ["outColor", "outMask"],
+    },
+    "StormWireframe": {
+        "in": ["lineColor", "fillColor", "lineWidth", "showHiddenEdges"],
+        "out": ["outColor"],
+    },
+    "StormDistance": {
+        "in": ["origin", "minDistance", "maxDistance", "invert"],
+        "out": ["outDistance", "outColor"],
+    },
+    "StormCameraMap": {
+        "in": ["imageFile", "cameraName", "defaultColor", "backfaceClip"],
+        "out": ["outColor", "outAlpha"],
+    },
+    "StormUserDataColor": {
+        "in": ["attributeName", "defaultColor"],
+        "out": ["outColor"],
+    },
+    "StormUserDataScalar": {
+        "in": ["attributeName", "defaultValue"],
+        "out": ["outValue"],
+    },
+    "StormUserDataInteger": {
+        "in": ["attributeName", "defaultValue"],
+        "out": ["outValue"],
+    },
+    "StormUserDataVector": {
+        "in": ["attributeName", "defaultValue"],
+        "out": ["outValue"],
+    },
+    "StormJitter": {
+        "in": ["input", "mode", "seed", "hueVariation", "saturationVariation", "valueVariation"],
+        "out": ["outColor", "outScalar"],
+    },
 }
 
 # Canonical Maya Attribute Editor (AE) top-to-bottom control ordering per node type.
@@ -689,6 +862,48 @@ ALIASES: dict[str, list[str]] = {
     "remapValue": ["remap", "fit", "range"],
     "multiplyDivide": ["md", "mul", "div", "math"],
     "shadingEngine": ["sg", "shadinggroup"],
+    "StormTriplanar": ["sttp", "triplanar", "boxmap"],
+    "StormUVProjection": ["stuv", "uvprojection", "projection"],
+    "StormBump": ["stbump", "bump"],
+    "StormBumpBlender": ["stbb", "bumpblender"],
+    "StormDisplacement": ["stdisp", "displacement"],
+    "StormDisplacementBlender": ["stdb", "displacementblender"],
+    "StormRoundCorners": ["strc", "roundcorners", "bevel"],
+    "StormRaySwitch": ["strs", "rayswitch"],
+    "StormShaderSwitch": ["stss", "shaderswitch"],
+    "StormRandomMaterialSwitch": ["strms", "randommaterial"],
+    "StormRandomColorSwitch": ["strcs", "randomcolor"],
+    "StormStoreToAOV": ["staov", "storetoaov", "aov"],
+    "StormState": ["ststate", "state"],
+    "StormContour": ["stcontour", "contour"],
+    "StormDistorter": ["stdist", "distorter"],
+    "StormOSL": ["stosl", "osl"],
+    "StormColorCorrect": ["stcc", "colorcorrect", "hsv", "gamma"],
+    "StormColorLayer": ["stcl", "colorlayer", "layer"],
+    "StormColorComposite": ["stcomp", "colorcomposite", "composite"],
+    "StormColorSplitter": ["stsplit", "colorsplitter"],
+    "StormColorMaker": ["stmake", "colormaker"],
+    "StormColorToHSV": ["stctohsv", "colortohsv", "hsv"],
+    "StormHSVToColor": ["sthsvtoc", "hsvtocolor", "hsv"],
+    "StormColorMath": ["stmath", "colormath", "math"],
+    "StormAmbientOcclusion": ["stao", "ao", "ambientocclusion"],
+    "StormCurvature": ["stcurv", "curvature", "edgewear"],
+    "StormFresnel": ["stfresnel", "fresnel"],
+    "StormNoise": ["stnoise", "noise", "maxonnoise"],
+    "StormTextureSampler": ["sttex", "texturesampler", "bitmap"],
+    "StormFlakes": ["stflakes", "flakes"],
+    "StormScratches": ["stscratch", "scratches"],
+    "StormTiles": ["sttiles", "tiles"],
+    "StormBrick": ["stbrick", "brick"],
+    "StormPavement": ["stpave", "pavement"],
+    "StormWireframe": ["stwire", "wireframe"],
+    "StormDistance": ["stdist", "distance"],
+    "StormCameraMap": ["stcam", "cameramap"],
+    "StormUserDataColor": ["studc", "userdata", "coloruserdata"],
+    "StormUserDataScalar": ["studs", "userdata", "scalaruserdata"],
+    "StormUserDataInteger": ["studi", "userdata", "integeruserdata"],
+    "StormUserDataVector": ["studv", "userdata", "vectoruserdata"],
+    "StormJitter": ["stjit", "jitter"],
 }
 
 PORT_DATA_TYPE_OVERRIDES: dict[str, str] = {
@@ -805,6 +1020,8 @@ def _classify_node(node_type: str, maya_kind: str) -> str:
         return "Shading Group"
     low = node_type.lower()
     if maya_kind == "light":
+        if low.startswith("storm"):
+            return "Storm Light"
         if "redshift" in low or node_type.startswith("rs"):
             return "RS Light"
         if node_type.startswith("ai") and len(node_type) > 2 and node_type[2].isupper():
@@ -812,6 +1029,12 @@ def _classify_node(node_type: str, maya_kind: str) -> str:
         if "vray" in low:
             return "VRay Light"
         return "Light"
+    if low.startswith("storm"):
+        if maya_kind == "shader":
+            return "Storm Shader"
+        if maya_kind == "texture":
+            return "Storm Texture"
+        return "Storm Utility"
     if "redshift" in low or node_type.startswith("rs"):
         if maya_kind == "shader":
             return "RS Shader"
@@ -891,6 +1114,10 @@ class NodeCatalog:
                 ("light", cmds.listNodeTypes("light") or []),
                 ("light", cmds.listNodeTypes("rendernode/redshift/light") or []),
                 ("light", cmds.listNodeTypes("rendernode/vray/light") or []),
+                ("shader", cmds.listNodeTypes("stormrender/shader") or []),
+                ("utility", cmds.listNodeTypes("stormrender/utility") or []),
+                ("texture", cmds.listNodeTypes("stormrender/texture") or []),
+                ("light", ["StormDomeLight"]),
                 ("shadingEngine", ["shadingEngine"]),
             ]
         except Exception:
@@ -899,6 +1126,8 @@ class NodeCatalog:
                 ("texture", ["RedshiftMaxonNoise", "file", "ramp"]),
                 ("utility", ["RedshiftBumpMap", "RedshiftNormalMap", "RedshiftColorCorrection", "place2dTexture", "remapValue"]),
                 ("light", ["RedshiftPhysicalLight", "RedshiftDomeLight", "directionalLight", "pointLight", "areaLight"]),
+                ("shader", ["StormMaterial"]),
+                ("light", ["StormDomeLight"]),
                 ("shadingEngine", ["shadingEngine"]),
             ]
 

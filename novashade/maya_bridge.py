@@ -74,6 +74,7 @@ PLACE2D_REDUNDANT_ATTRS = {
 LAYOUT_FILEINFO_KEY = "novashade_layout"
 SESSION_FILEINFO_KEY = "novashade_session"
 MAT_GROUPS_FILEINFO_KEY = "novashade_mat_groups"
+GROUPS_FILEINFO_KEY = "novashade_groups"
 
 
 @contextlib.contextmanager
@@ -871,6 +872,14 @@ def create_shading_node(
         tex_types = set(cmds.listNodeTypes("texture") or [])
         util_types = set(cmds.listNodeTypes("utility") or [])
 
+        # Redshift-style short names: StormMaterial -> stMaterial1, StormBump -> stBump1 (nodeType unchanged)
+        if node_type.startswith("Storm") and node_type not in ("StormAOV", "StormRenderOptions"):
+            short_base = "st" + node_type[5:]
+            if not name:
+                name = short_base + "1"
+            elif name.startswith(node_type):
+                name = short_base + name[len(node_type):]
+
         kwargs: dict[str, Any] = {}
         if name:
             kwargs["name"] = name
@@ -1255,6 +1264,65 @@ def assign_material_to_selection(mat_name: str) -> bool:
     return True
 
 
+def _normalize_mat_match_key(name: str) -> str:
+    low = (name or "").strip().lower()
+    for suf in ("_stormmat", "_stormmaterial", "_mat", "_material", "_shader", "_sg"):
+        if low.endswith(suf):
+            low = low[: -len(suf)]
+            break
+    return low.strip("_")
+
+
+def _select_usd_prims_for_material(mat_name: str) -> int:
+    """Select USD Mesh prims bound to a matching material name via Maya UFE."""
+    import maya.cmds as cmds
+
+    proxies = cmds.ls(type="mayaUsdProxyShape", long=True) or []
+    if not proxies:
+        return 0
+    target_key = _normalize_mat_match_key(mat_name)
+    if not target_key:
+        return 0
+    try:
+        import ufe
+        import mayaUsd.ufe as mayaUsdUfe
+        from pxr import UsdShade
+    except Exception:
+        return 0
+
+    sel = ufe.Selection()
+    count = 0
+    for pshape in proxies:
+        try:
+            stage = mayaUsdUfe.getStage(pshape)
+        except Exception:
+            stage = None
+        if stage is None:
+            continue
+        for prim in stage.Traverse():
+            if prim.GetTypeName() != "Mesh":
+                continue
+            mat, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()
+            if not mat:
+                continue
+            usd_mname = mat.GetPrim().GetName()
+            if _normalize_mat_match_key(usd_mname) == target_key or usd_mname.lower() == mat_name.lower():
+                try:
+                    path_str = f"{pshape},{prim.GetPath()}"
+                    item = ufe.Hierarchy.createItem(ufe.PathString.path(path_str))
+                    if item is not None:
+                        sel.append(item)
+                        count += 1
+                except Exception:
+                    pass
+    if count > 0:
+        try:
+            ufe.GlobalSelection.get().replaceWith(sel)
+        except Exception:
+            return 0
+    return count
+
+
 def select_objects_with_material(mat_name: str) -> int:
     import maya.cmds as cmds
 
@@ -1267,9 +1335,12 @@ def select_objects_with_material(mat_name: str) -> int:
         objs.extend(members)
     if objs:
         cmds.select(objs, replace=True)
-    else:
-        cmds.select(clear=True)
-    return len(objs)
+        return len(objs)
+    usd_count = _select_usd_prims_for_material(mat_name)
+    if usd_count:
+        return usd_count
+    cmds.select(clear=True)
+    return 0
 
 
 def assign_shading_group_to_selection(sg_name: str) -> bool:
@@ -1362,11 +1433,21 @@ def delete_duplicate_shading_networks(selected_only: bool = False) -> int:
 
 
 def clear_maya_selection() -> None:
-    """Clear active Maya selection without polluting the undo queue or triggering SceneMonitor."""
+    """Clear active Maya & USD (UFE) selection without polluting the undo queue or triggering SceneMonitor."""
     import maya.cmds as cmds
 
     prev_undo = False
     try:
+        has_ufe = False
+        try:
+            import ufe
+
+            gs = ufe.GlobalSelection.get()
+            has_ufe = len(list(gs)) > 0
+            if has_ufe:
+                gs.replaceWith(ufe.Selection())
+        except Exception:
+            pass
         if not (cmds.ls(selection=True) or []):
             return
         prev_undo = bool(cmds.undoInfo(q=True, stateWithoutFlush=True))
@@ -2101,6 +2182,16 @@ def save_material_groups(data: dict[str, Any]) -> None:
 def load_material_groups() -> dict[str, Any]:
     """Load collapsible Material Browser group folders from Maya scene fileInfo."""
     return _load_fileinfo_json(MAT_GROUPS_FILEINFO_KEY) or {}
+
+
+def save_groups(data: dict[str, Any]) -> None:
+    """Persist hierarchical StormShade Groups / Subgroups / Boundary Ports in scene fileInfo."""
+    _save_fileinfo_json(GROUPS_FILEINFO_KEY, data)
+
+
+def load_groups() -> dict[str, Any]:
+    """Load hierarchical StormShade Groups / Subgroups / Boundary Ports from scene fileInfo."""
+    return _load_fileinfo_json(GROUPS_FILEINFO_KEY) or {}
 
 
 _MONITOR_SUPPRESS_DEPTH = 0

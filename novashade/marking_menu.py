@@ -53,6 +53,7 @@ class MarkingMenuItem:
     callback: Callable[[], None] | None = None
     enabled: bool = True
     is_separator: bool = False
+    color_hex: str = ""
     submenu: list["MarkingMenuItem"] = field(default_factory=list)
 
 
@@ -427,6 +428,24 @@ class MayaMarkingMenu(QtWidgets.QWidget):
                 p.setBrush(_BG_BTN_HOVER)
                 p.setPen(QtCore.Qt.NoPen)
                 p.drawRect(r.adjusted(1.0, 0.0, -1.0, 0.0))
+
+            if item.color_hex:
+                sw_col = QtGui.QColor(item.color_hex)
+                if sw_col.isValid():
+                    if item.label:
+                        sw_rect = QtCore.QRectF(r.left() + 10.0, r.center().y() - 6.0, 14.0, 12.0)
+                        p.setPen(QtGui.QPen(QtGui.QColor("#FFFFFF" if is_active else "#22252A"), 1.0))
+                        p.setBrush(sw_col)
+                        p.drawRoundedRect(sw_rect, 2.5, 2.5)
+                        p.setPen(_TEXT_HOVER if is_active else (_TEXT_NORMAL if item.enabled else _TEXT_DISABLED))
+                        tr = r.adjusted(30.0, 0.0, -18.0, 0.0)
+                        p.drawText(tr, QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, item.label)
+                    else:
+                        sw_rect = r.adjusted(10.0, 4.0, -10.0, -4.0)
+                        p.setPen(QtGui.QPen(QtGui.QColor("#FFFFFF" if is_active else "#22252A"), 1.5 if is_active else 1.0))
+                        p.setBrush(sw_col)
+                        p.drawRoundedRect(sw_rect, 3.5, 3.5)
+                    continue
 
             p.setPen(_TEXT_HOVER if is_active else (_TEXT_NORMAL if item.enabled else _TEXT_DISABLED))
             tr = r.adjusted(12.0, 0.0, -18.0, 0.0)

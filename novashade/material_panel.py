@@ -95,6 +95,41 @@ class _GroupHeaderWidget(QtWidgets.QWidget):
         layout.addWidget(cnt_lbl)
 
 
+class _SubGroupHeaderWidget(QtWidgets.QWidget):
+    """Indented 1-level collapsible Subgroup row under a top-level Group header."""
+
+    def __init__(self, name: str, count: int, collapsed: bool, color_hex: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
+        accent = color_hex or "#94487B"
+        bg, border, _ = _blend_group_bg(accent)
+        self.setStyleSheet(
+            f"background-color: {bg}; border-top: 1px solid {border}; border-bottom: 1px solid {border}; "
+            f"border-left: 3px solid {accent};"
+        )
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(14, 2, 6, 2)
+        layout.setSpacing(5)
+
+        arrow = QtWidgets.QLabel("▸" if collapsed else "▾")
+        arrow.setFixedWidth(10)
+        arrow.setStyleSheet("color: #E6EDF5; font-size: 10px; border: none; background: transparent;")
+        layout.addWidget(arrow)
+
+        name_lbl = QtWidgets.QLabel(name)
+        name_lbl.setStyleSheet(
+            "color: #E6EDF5; font-size: 10.5px; font-weight: 600; border: none; background: transparent;"
+        )
+        layout.addWidget(name_lbl, 1)
+
+        cnt_lbl = QtWidgets.QLabel(str(count))
+        cnt_lbl.setStyleSheet(
+            "color: #D8DEE9; background-color: #3E4554; border-radius: 6px; border: none; "
+            "padding: 0px 5px; font-size: 9.5px; font-weight: 600;"
+        )
+        layout.addWidget(cnt_lbl)
+
+
 class _MaterialRowWidget(QtWidgets.QWidget):
     """Compact row displaying swatch color, node name, type/extra subtitle, and count badge."""
 
@@ -250,13 +285,20 @@ class _DraggableMaterialList(QtWidgets.QListWidget):
                 return
             pos = event_pos(event)
             item = self.itemAt(pos)
-            if item is not None and item.data(QtCore.Qt.UserRole):
-                self._drag_item = item
-                self._drag_pos = pos
-                self._drag_button = btn
-                if btn == QtCore.Qt.MiddleButton:
-                    event.accept()
-                    return
+            if item is not None:
+                gdata = item.data(_GROUP_ROLE)
+                if item.data(QtCore.Qt.UserRole) or (
+                    isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] == "subgroup"
+                ):
+                    self._drag_item = item
+                    self._drag_pos = pos
+                    self._drag_button = btn
+                    if btn == QtCore.Qt.MiddleButton:
+                        event.accept()
+                        return
+                else:
+                    self._drag_item = None
+                    self._drag_button = None
             else:
                 self._drag_item = None
                 self._drag_button = None
@@ -284,6 +326,12 @@ class _DraggableMaterialList(QtWidgets.QListWidget):
             pos = event_pos(event)
             if (pos - self._drag_pos).manhattanLength() >= QtWidgets.QApplication.startDragDistance():
                 mat_name = str(self._drag_item.data(QtCore.Qt.UserRole) or "")
+                gdata = self._drag_item.data(_GROUP_ROLE)
+                if not mat_name and isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] == "subgroup":
+                    mat_name = f"__subgroup__:{gdata[1]}"
+                    badge_lbl, badge_col = "SubGroup", "#94487B"
+                else:
+                    badge_lbl, badge_col = self._drag_badge_label, self._drag_badge_color
                 self._drag_item = None
                 self._drag_button = None
                 if trig == QtCore.Qt.LeftButton:
@@ -291,12 +339,12 @@ class _DraggableMaterialList(QtWidgets.QListWidget):
                 if mat_name:
                     NodeMmbDragSession.begin(
                         mat_name,
-                        self._drag_badge_label,
-                        self._drag_badge_color,
+                        badge_lbl,
+                        badge_col,
                         QtGui.QCursor.pos(),
                         host_widget=self,
                         trigger_button=trig,
-                        allow_canvas_drop=True,
+                        allow_canvas_drop=False if mat_name.startswith("__subgroup__:") else True,
                     )
             event.accept()
             return
@@ -343,7 +391,7 @@ _TAB_BTN_QSS = (
     "QToolButton { background-color: #424242; color: #CCCCCC; border: 1px solid #595959; "
     "border-radius: 3px; padding: 2px 1px; font-size: 10.5px; font-weight: 600; }"
     "QToolButton:hover { background-color: #555555; color: #FFFFFF; }"
-    "QToolButton:checked { background-color: #4B89B8; border-color: #66A8DC; color: #FFFFFF; }"
+    "QToolButton:checked { background-color: #626262; border-color: #828282; color: #FFFFFF; }"
 )
 
 
@@ -362,6 +410,9 @@ class MaterialPanel(QtWidgets.QWidget):
     materials_append_networks_requested = QtCore.Signal(list)
     create_material_requested = QtCore.Signal(object)
     graph_selection_requested = QtCore.Signal()
+    group_changed = QtCore.Signal()
+    group_open_requested = QtCore.Signal(str)
+    subgroup_move_requested = QtCore.Signal(str, str)  # (subgroup_id, target_top_group_id)
     status_message = QtCore.Signal(str)
 
     def __init__(self, catalog: NodeCatalog, parent=None) -> None:
@@ -479,6 +530,26 @@ class MaterialPanel(QtWidgets.QWidget):
             for g in self._groups_data
         ]
 
+    def export_groups_raw(self) -> list[dict[str, Any]]:
+        """Return shallow copies of MaterialPanel groups for 1-to-1 sync with Graph Groups."""
+        return [dict(g, items=list(g.get("items") or [])) for g in self._groups_data]
+
+    def get_collapsed_map(self) -> dict[str, bool]:
+        cmap: dict[str, bool] = {}
+        for g in self._groups_data:
+            if g.get("id"):
+                cmap[str(g["id"])] = bool(g.get("collapsed", False))
+            for sg in g.get("subgroups") or []:
+                if isinstance(sg, dict) and sg.get("id"):
+                    cmap[str(sg["id"])] = bool(sg.get("collapsed", False))
+        return cmap
+
+    def sync_from_graph_groups(self, groups_list: list[dict[str, Any]]) -> None:
+        """Apply top-level Graph Groups into MaterialPanel without re-emitting group_changed."""
+        self._groups_data = [dict(g, items=list(g.get("items") or [])) for g in groups_list]
+        self._save_groups(emit=False)
+        self._render_list()
+
     def create_group_with_materials(self, mat_names: list[str]) -> None:
         """Public entry point to create a new Material Group from graph editor context menu."""
         self._create_group(move_names=list(mat_names))
@@ -592,13 +663,15 @@ class MaterialPanel(QtWidgets.QWidget):
         if self._materials:
             self._render_list()
 
-    def _save_groups(self) -> None:
+    def _save_groups(self, emit: bool = True) -> None:
         maya_bridge.save_material_groups(
             {
                 "groups": self._groups_data,
                 "ungrouped_collapsed": bool(self._ungrouped_collapsed),
             }
         )
+        if emit:
+            self.group_changed.emit()
 
     def _find_group(self, gid: str) -> dict[str, Any] | None:
         for g in self._groups_data:
@@ -672,6 +745,9 @@ class MaterialPanel(QtWidgets.QWidget):
         name_set = set(names)
         for g in self._groups_data:
             g["items"] = [x for x in g.get("items", []) if x not in name_set]
+            for sg in g.get("subgroups") or []:
+                if isinstance(sg, dict):
+                    sg["items"] = [x for x in sg.get("items", []) if x not in name_set]
         if gid is None:
             self._save_groups()
             self._render_list()
@@ -733,9 +809,13 @@ class MaterialPanel(QtWidgets.QWidget):
     def _resolve_drop_group_id(self, src_node: str, target_item: QtWidgets.QListWidgetItem) -> str | None:
         if self._active_category != "materials" or not self._groups_data or not src_node:
             return None
+        gdata = target_item.data(_GROUP_ROLE)
+        if src_node.startswith("__subgroup__:"):
+            if isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] == "group" and str(gdata[1]) != _UNGROUPED_ID:
+                return str(gdata[1])
+            return None
         if not any(m.get("name") == src_node for m in self._materials):
             return None
-        gdata = target_item.data(_GROUP_ROLE)
         if isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] == "group":
             return str(gdata[1])
         mat_name = target_item.data(QtCore.Qt.UserRole)
@@ -744,6 +824,11 @@ class MaterialPanel(QtWidgets.QWidget):
         return None
 
     def _handle_group_drop(self, src_node: str, gid: str) -> None:
+        if src_node.startswith("__subgroup__:"):
+            sgid = src_node.split(":", 1)[1]
+            if sgid and gid and gid != _UNGROUPED_ID:
+                self.subgroup_move_requested.emit(sgid, gid)
+            return
         sel = self.selected_materials()
         targets = sel if (len(sel) > 1 and src_node in sel) else [src_node]
         target_gid = None if gid == _UNGROUPED_ID else gid
@@ -752,7 +837,7 @@ class MaterialPanel(QtWidgets.QWidget):
             return
         self._move_materials_to_group(targets, target_gid)
 
-    def _add_material_row(self, mat: dict[str, Any], prev_sel: set[str], indent: bool = False) -> None:
+    def _add_material_row(self, mat: dict[str, Any], prev_sel: set[str], indent: int = 0) -> None:
         entry = self._catalog.get_entry(mat["node_type"])
         label = entry.label if entry else mat["node_type"]
         item = QtWidgets.QListWidgetItem()
@@ -760,13 +845,32 @@ class MaterialPanel(QtWidgets.QWidget):
         item.setSizeHint(QtCore.QSize(0, 44))
         self._list.addItem(item)
         row_widget = _MaterialRowWidget(mat, label)
-        if indent:
+        pad = 16 if indent is True else (26 if indent == 2 else (16 if indent == 1 else 6))
+        if pad > 6:
             lay = row_widget.layout()
             if lay is not None:
-                lay.setContentsMargins(16, 4, 6, 4)
+                lay.setContentsMargins(pad, 4, 6, 4)
         self._list.setItemWidget(item, row_widget)
         if mat["name"] in prev_sel:
             item.setSelected(True)
+
+    def _add_subgroup_header_row(
+        self,
+        sgid: str,
+        name: str,
+        count: int,
+        collapsed: bool,
+        color_hex: str = "",
+    ) -> None:
+        item = QtWidgets.QListWidgetItem()
+        item.setFlags(QtCore.Qt.ItemIsEnabled)
+        item.setData(_GROUP_ROLE, ("subgroup", sgid))
+        item.setSizeHint(QtCore.QSize(0, 22))
+        self._list.addItem(item)
+        self._list.setItemWidget(
+            item,
+            _SubGroupHeaderWidget(name, count, collapsed, color_hex=color_hex),
+        )
 
     def refresh(self) -> None:
         self._materials = maya_bridge.list_scene_nodes_by_category(
@@ -809,8 +913,29 @@ class MaterialPanel(QtWidgets.QWidget):
                 color_hex=str(g.get("color") or ""),
             )
             if not collapsed:
+                sub_used: set[str] = set()
+                for sg in g.get("subgroups") or []:
+                    if not isinstance(sg, dict) or not sg.get("id"):
+                        continue
+                    sg_members = [matched_by_name[n] for n in sg.get("items", []) if n in matched_by_name]
+                    for n in sg.get("items", []):
+                        sub_used.add(n)
+                    if q and not sg_members:
+                        continue
+                    sg_collapsed = bool(sg.get("collapsed", False)) and not q
+                    self._add_subgroup_header_row(
+                        str(sg["id"]),
+                        str(sg.get("name") or "SubGroup"),
+                        len(sg_members),
+                        sg_collapsed,
+                        color_hex=str(sg.get("color") or ""),
+                    )
+                    if not sg_collapsed:
+                        for mat in sg_members:
+                            self._add_material_row(mat, prev_sel, indent=2)
                 for mat in members:
-                    self._add_material_row(mat, prev_sel, indent=True)
+                    if mat["name"] not in sub_used:
+                        self._add_material_row(mat, prev_sel, indent=1)
 
         ungrouped = [m for m in matched if m["name"] not in grouped_names]
         if ungrouped:
@@ -824,8 +949,17 @@ class MaterialPanel(QtWidgets.QWidget):
         if self._list.consume_suppress_click():
             return
         gdata = item.data(_GROUP_ROLE)
-        if isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] == "group":
+        if isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] in ("group", "subgroup"):
             gid = str(gdata[1])
+            if gdata[0] == "subgroup":
+                for g in self._groups_data:
+                    for sg in g.get("subgroups") or []:
+                        if isinstance(sg, dict) and str(sg.get("id")) == gid:
+                            sg["collapsed"] = not bool(sg.get("collapsed", False))
+                            break
+                self._save_groups(emit=False)
+                self._render_list()
+                return
             if gid == _UNGROUPED_ID:
                 self._ungrouped_collapsed = not self._ungrouped_collapsed
             else:
@@ -846,6 +980,12 @@ class MaterialPanel(QtWidgets.QWidget):
             )
 
     def _on_item_double_clicked(self, item: QtWidgets.QListWidgetItem) -> None:
+        gdata = item.data(_GROUP_ROLE)
+        if isinstance(gdata, tuple) and len(gdata) == 2 and gdata[0] in ("group", "subgroup"):
+            gid = str(gdata[1])
+            if gid != _UNGROUPED_ID:
+                self.group_open_requested.emit(gid)
+            return
         mat_name = item.data(QtCore.Qt.UserRole)
         if mat_name:
             self.material_graph_new_tab_requested.emit(str(mat_name))
@@ -865,6 +1005,9 @@ class MaterialPanel(QtWidgets.QWidget):
                 act_new.triggered.connect(lambda: self._create_group())
                 menu.addAction(act_new)
             else:
+                act_open_grp = QAction("Open Group in Graph Editor", menu)
+                act_open_grp.triggered.connect(lambda _=False, _gid=gid: self.group_open_requested.emit(_gid))
+                menu.addAction(act_open_grp)
                 members = self._group_member_names(gid)
                 if members:
                     act_graph_g = QAction(f"Graph All in Group ({len(members)})", menu)

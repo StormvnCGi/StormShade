@@ -19,6 +19,8 @@ from .qt_compat import (
     shiboken,
 )
 from . import maya_bridge, theme
+from .group_items import GroupBoundaryItem, GroupNodeItem, GroupOutputPortProxy, ReferenceNodeItem, VirtualPassDotItem, VirtualWireItem
+from .group_model import DEFAULT_GROUP_COLORS
 from .graph_items import (
     DISPLAY_COMPACT,
     DISPLAY_CONNECTED,
@@ -54,6 +56,24 @@ class GraphScene(QtWidgets.QGraphicsScene):
     redo_requested = QtCore.Signal()
     display_mode_changed = QtCore.Signal(int)
     blend_requested = QtCore.Signal(list)
+    group_create_requested = QtCore.Signal(list)
+    group_open_requested = QtCore.Signal(str)
+    group_ungroup_requested = QtCore.Signal(str)
+    group_back_requested = QtCore.Signal()
+    group_action_requested = QtCore.Signal(str, str)  # (action, group_id)
+    group_color_set_requested = QtCore.Signal(str, str)  # (group_id, hex_color)
+    group_expose_requested = QtCore.Signal(str, str)  # (group_id, "input"|"output")
+    group_unexpose_requested = QtCore.Signal(str, str)  # (group_id, port_id)
+    group_port_dropped = QtCore.Signal(str, str, str, str, str)  # (gid, kind, node_name, attr_name, data_type)
+    virtual_wire_disconnected = QtCore.Signal(dict)  # meta dict from VirtualWireItem
+    virtual_pass_requested = QtCore.Signal(dict, object)  # (meta, scene_pos)
+    virtual_pass_removed = QtCore.Signal(object, int)  # (exposed_port, wp_index)
+    root_node_create_requested = QtCore.Signal(str, object)  # (node_type, scene_pos) when at Root
+    ref_add_requested = QtCore.Signal(object)  # (scene_pos)
+    ref_remove_requested = QtCore.Signal(str)  # (target_node)
+    ref_replace_requested = QtCore.Signal(str)  # (old_target_node)
+    ref_add_port_requested = QtCore.Signal(str, str)  # (target_node, "in" | "out")
+    ref_goto_source_requested = QtCore.Signal(str)  # (target_node)
 
     def __init__(self, catalog: NodeCatalog, history: NodeHistoryManager, parent=None) -> None:
         super().__init__(parent)
@@ -63,6 +83,14 @@ class GraphScene(QtWidgets.QGraphicsScene):
         self.wires: list[WireItem] = []
         self.backdrops: list[BackdropItem] = []
         self.reroutes: list[RerouteItem] = []
+        self.group_items: dict[str, GroupNodeItem] = {}
+        self.ref_items: dict[str, ReferenceNodeItem] = {}
+        self.boundary_items: dict[str, GroupBoundaryItem] = {}
+        self.virtual_wires: list[VirtualWireItem] = []
+        self.virtual_pass_dots: list[VirtualPassDotItem] = []
+        self._root_slot_item: Any = None
+        self.active_group_id: str = ""  # "" = Root level, else active Group/Subgroup ID
+        self.active_group_is_subgroup: bool = False
         self._extra_ports: dict[str, tuple[set[str], set[str]]] = {}
         self._saved_positions: dict[str, tuple[float, float]] = {}
         self._saved_backdrops: dict[str, dict[str, Any]] = {}
@@ -93,6 +121,7 @@ class GraphScene(QtWidgets.QGraphicsScene):
         self._drag_port: PortItem | None = None
         self._temp_wire: TempWireItem | None = None
         self._snap_port: PortItem | None = None
+        self._hovered_boundary: GroupBoundaryItem | None = None
         self._wire_sticky: bool = False
         self._wire_start_scene_pos: QtCore.QPointF = QtCore.QPointF()
         self._interactive_zooming: bool = False
@@ -154,7 +183,13 @@ class GraphScene(QtWidgets.QGraphicsScene):
                 for w in self.wires:
                     if w.src_port.node_item in changed or w.dst_port.node_item in changed:
                         w.update()
-        self._pending_selected_node = sel_nodes[-1].node_name if sel_nodes else ""
+        sel_refs = [it for it in self.selectedItems() if isinstance(it, ReferenceNodeItem)]
+        if sel_nodes:
+            self._pending_selected_node = sel_nodes[-1].node_name
+        elif sel_refs:
+            self._pending_selected_node = sel_refs[-1].target_node
+        else:
+            self._pending_selected_node = ""
         if self._inspector_deferred:
             self._inspector_emit_pending = True
             self._sel_emit_timer.stop()
@@ -359,6 +394,10 @@ class GraphScene(QtWidgets.QGraphicsScene):
         for item in targets:
             item.set_display_mode(mode, rebuild=True)
 
+        upd = getattr(self, "_virtual_wire_updater", None)
+        if upd is not None:
+            upd()
+
         label = {
             DISPLAY_COMPACT: "1 - Compact",
             DISPLAY_CONNECTED: "2 - Connected Only",
@@ -381,6 +420,20 @@ class GraphScene(QtWidgets.QGraphicsScene):
             conn_out[src_node].add(maya_bridge._top_attr_name(src_node, src_attr))
             conn_in[dst_node].add(dst_clean)
             conn_in[dst_node].add(maya_bridge._top_attr_name(dst_node, dst_attr))
+
+        # Include virtual wires (SubGroup / Group boundary / Reference) so Mode 2 keeps those ports visible
+        for vw in self.virtual_wires:
+            meta = getattr(vw, "meta", None) or {}
+            src_n = str(meta.get("src_node") or "")
+            src_a = str(meta.get("src_attr") or "")
+            dst_n = str(meta.get("dst_node") or "")
+            dst_a = str(meta.get("dst_attr") or "")
+            if src_n and src_a and src_n in self.nodes:
+                conn_out[src_n].add(src_a.split("[", 1)[0])
+                conn_out[src_n].add(maya_bridge._top_attr_name(src_n, src_a))
+            if dst_n and dst_a and dst_n in self.nodes:
+                conn_in[dst_n].add(dst_a.split("[", 1)[0])
+                conn_in[dst_n].add(maya_bridge._top_attr_name(dst_n, dst_a))
 
         items = list(target_items) if target_items is not None else list(self.nodes.values())
         for item in items:
@@ -645,11 +698,19 @@ class GraphScene(QtWidgets.QGraphicsScene):
             edge_out_attrs[src_node].add(src_top)
             edge_in_attrs[dst_node].add(dst_top)
 
+        ext_fn = getattr(self, "_group_external_nodes_fn", None)
+        ext_nodes: set[str] = set(ext_fn() or ()) if (self.active_group_id and callable(ext_fn)) else set()
+        seed_set = set(seed_nodes)
+
         created_new: list[NodeItem] = []
         for info in node_infos:
             name = info["name"]
             ntype = info["node_type"]
             if name in self.nodes:
+                continue
+            # Keep nodes owned by another Group (or explicit References) as Reference cards
+            # instead of duplicating them as regular NodeItems inside this Group.
+            if ext_nodes and name in ext_nodes and name not in seed_set:
                 continue
             extra_in, extra_out = self._extra_ports.get(name, (set(), set()))
             merged_in = extra_in | edge_in_attrs.get(name, set())
@@ -678,10 +739,11 @@ class GraphScene(QtWidgets.QGraphicsScene):
 
         if append:
             all_edges = maya_bridge.get_edges_between_nodes(set(self.nodes.keys()))
-            self._ensure_ports_for_edges(all_edges)
             self._sync_connected_attrs_from_edges(all_edges)
+            self._ensure_ports_for_edges(all_edges)
             self._rebuild_wires(all_edges)
         else:
+            self._sync_connected_attrs_from_edges(edges)
             self._rebuild_wires(edges)
 
         self._restore_matching_backdrops(seed_nodes)
@@ -859,7 +921,19 @@ class GraphScene(QtWidgets.QGraphicsScene):
             return
         self._suppress_empty_sel = True
         try:
-            self.load_network(existing_seeds, append=False, persist_on_clear=False)
+            hidden_fn = getattr(self, "_group_hidden_nodes_fn", None)
+            if getattr(self, "active_group_id", "") and callable(hidden_fn):
+                hidden_nodes: set[str] = set(hidden_fn() or ())
+                filtered = [n for n in existing_seeds if n not in hidden_nodes]
+                if not filtered:
+                    self.clear_graph(persist=False)
+                else:
+                    self.load_exact_nodes(filtered, seeds=filtered)
+                upd = getattr(self, "_virtual_wire_updater", None)
+                if upd is not None:
+                    upd()
+            else:
+                self.load_network(existing_seeds, append=False, persist_on_clear=False)
             if prev_sel:
                 self.set_selection_deferred(True)
                 for name in prev_sel:
@@ -911,6 +985,19 @@ class GraphScene(QtWidgets.QGraphicsScene):
             dst_port = dst_item.get_port(dst_attr, "in")
             if dst_port is None:
                 dst_port = dst_item.get_port(maya_bridge._top_attr_name(dst_node, dst_attr), "in")
+            if not (src_port and dst_port):
+                if src_port is None and src_item.display_mode == DISPLAY_CONNECTED:
+                    src_item._connected_out_attrs.add(maya_bridge._top_attr_name(src_node, src_attr))
+                    src_item.rebuild_ports()
+                    src_port = src_item.get_port(src_attr, "out") or src_item.get_port(
+                        maya_bridge._top_attr_name(src_node, src_attr), "out"
+                    )
+                if dst_port is None and dst_item.display_mode == DISPLAY_CONNECTED:
+                    dst_item._connected_in_attrs.add(maya_bridge._top_attr_name(dst_node, dst_attr))
+                    dst_item.rebuild_ports()
+                    dst_port = dst_item.get_port(dst_attr, "in") or dst_item.get_port(
+                        maya_bridge._top_attr_name(dst_node, dst_attr), "in"
+                    )
             if not (src_port and dst_port):
                 continue
 
@@ -1084,6 +1171,10 @@ class GraphScene(QtWidgets.QGraphicsScene):
         return w_item
 
     def add_node_at(self, node_type: str, scene_pos: QtCore.QPointF, auto_connect_from: PortItem | None = None) -> NodeItem | None:
+        if not self.active_group_id and node_type:
+            # MaterialX rule: never drop raw nodes onto Root — auto-create a Group and enter it!
+            self.root_node_create_requested.emit(node_type, scene_pos)
+            return None
         if node_type in ("projection_file", "projection_ramp", "stencil_file", "stencil_ramp"):
             return self._create_projection_or_stencil_macro(node_type, scene_pos, auto_connect_from=auto_connect_from)
         is_shader = (self.catalog.get_entry(node_type) and self.catalog.get_entry(node_type).maya_kind == "shader")
@@ -1218,6 +1309,21 @@ class GraphScene(QtWidgets.QGraphicsScene):
             self._snap_port = None
             old._snap_highlight = False
             old.node_item._invalidate_bake()
+        if self._hovered_boundary is not None:
+            self._hovered_boundary.set_drop_highlight(False)
+            self._hovered_boundary = None
+
+    def _find_boundary_target(self, scene_pos: QtCore.QPointF, origin: PortItem) -> GroupBoundaryItem | None:
+        if origin.is_other_port or not self.boundary_items:
+            return None
+        want_kind = "output" if origin.direction == "out" else "input"
+        b_item = self.boundary_items.get(want_kind)
+        if b_item is None:
+            return None
+        local = b_item.mapFromScene(scene_pos)
+        if b_item.boundingRect().adjusted(-18.0, -18.0, 18.0, 18.0).contains(local):
+            return b_item
+        return None
 
     def cancel_wire_drag(self, notify: bool = True) -> None:
         self.clear_mouse_grabber()
@@ -1297,14 +1403,42 @@ class GraphScene(QtWidgets.QGraphicsScene):
                     if score < best_score:
                         best_score = score
                         best_port = p
+
+        # Also allow magnetic snapping directly onto ReferenceNodeItem input/output ports
+        for ref_item in self.ref_items.values():
+            if ref_item.target_node == origin.node_item.node_name:
+                continue
+            r_ports = ref_item.input_ports if want_dir == "in" else ref_item.output_ports
+            for rp in r_ports:
+                sp = (
+                    ref_item.input_port_scene_pos(rp.id)
+                    if want_dir == "in"
+                    else ref_item.output_port_scene_pos(rp.id)
+                )
+                d = math.hypot(sp.x() - scene_pos.x(), sp.y() - scene_pos.y())
+                if d <= 34.0 and d < best_score:
+                    best_score = d
+                    best_port = GroupOutputPortProxy(ref_item, rp, direction=want_dir)  # type: ignore[assignment]
         return best_port
 
     def update_wire_drag(self, scene_pos: QtCore.QPointF) -> None:
         if self._drag_port is None or self._temp_wire is None:
             return
-        snap_target = self._find_snap_target(scene_pos, self._drag_port)
+        b_target = self._find_boundary_target(scene_pos, self._drag_port)
+        snap_target = None if b_target is not None else self._find_snap_target(scene_pos, self._drag_port)
+        if b_target is not self._hovered_boundary:
+            if self._hovered_boundary is not None:
+                self._hovered_boundary.set_drop_highlight(False)
+            self._hovered_boundary = b_target
+            if b_target is not None:
+                b_target.set_drop_highlight(True)
+
         if snap_target is not self._snap_port:
-            self._clear_snap_highlight()
+            if self._snap_port is not None:
+                old = self._snap_port
+                self._snap_port = None
+                old._snap_highlight = False
+                old.node_item._invalidate_bake()
             self._snap_port = snap_target
             if snap_target is not None:
                 snap_target._snap_highlight = True
@@ -1312,6 +1446,8 @@ class GraphScene(QtWidgets.QGraphicsScene):
 
         if snap_target is not None:
             self._temp_wire.set_end_pos(snap_target.socket_scene_pos(), snapped=True)
+        elif b_target is not None:
+            self._temp_wire.set_end_pos(scene_pos, snapped=True)
         else:
             self._temp_wire.set_end_pos(scene_pos, snapped=False)
 
@@ -1375,6 +1511,19 @@ class GraphScene(QtWidgets.QGraphicsScene):
             scene_pos.x() - self._wire_start_scene_pos.x(),
             scene_pos.y() - self._wire_start_scene_pos.y(),
         )
+        # If user deliberately dragged onto a Group Input / Group Output boundary card, expose immediately!
+        b_target = self._hovered_boundary or self._find_boundary_target(scene_pos, origin)
+        if b_target is not None and drag_dist >= 8.0:
+            self.cancel_wire_drag(notify=False)
+            self.group_port_dropped.emit(
+                b_target.group_id,
+                b_target.kind,
+                origin.node_item.node_name,
+                origin.name,
+                origin.data_type,
+            )
+            return
+
         # If user deliberately dragged onto a snapped target, complete right away
         if not self._wire_sticky and target is not None and drag_dist >= 12.0:
             self.cancel_wire_drag(notify=False)
@@ -1390,10 +1539,22 @@ class GraphScene(QtWidgets.QGraphicsScene):
         self.update_wire_drag(scene_pos)
         origin = self._drag_port
         target = self._snap_port
+        b_target = self._hovered_boundary or self._find_boundary_target(scene_pos, origin)
 
         if target is not None:
             self.cancel_wire_drag(notify=False)
             self._complete_port_connection(origin, target, scene_pos, view)
+            return
+
+        if b_target is not None:
+            self.cancel_wire_drag(notify=False)
+            self.group_port_dropped.emit(
+                b_target.group_id,
+                b_target.kind,
+                origin.node_item.node_name,
+                origin.name,
+                origin.data_type,
+            )
             return
 
         # Clicked in empty space or non-compatible area -> cancel wiring
@@ -1566,20 +1727,34 @@ class GraphScene(QtWidgets.QGraphicsScene):
             if not ok:
                 return False
 
-            self._remove_wires_for_input(dst_port)
-            wire = WireItem(
-                src_port,
-                dst_port,
-                src_raw_attr=actual_src_attr,
-                dst_raw_attr=dst_port.name,
-                routing_mode=self.wire_routing_mode,
-            )
-            self.addItem(wire)
-            self.wires.append(wire)
-            src_port.refresh_inline_state()
-            dst_port.refresh_inline_state()
-            self._sync_node_connected_ports([src_port.node_item, dst_port.node_item])
-            self._assign_wire_lanes()
+            src_is_v = getattr(src_port, "is_virtual_group_port", False)
+            dst_is_v = getattr(dst_port, "is_virtual_group_port", False)
+            if src_is_v or dst_is_v:
+                if not src_is_v:
+                    src_port.refresh_inline_state()
+                    self._sync_node_connected_ports([src_port.node_item])
+                if not dst_is_v:
+                    self._remove_wires_for_input(dst_port)
+                    dst_port.refresh_inline_state()
+                    self._sync_node_connected_ports([dst_port.node_item])
+            else:
+                self._remove_wires_for_input(dst_port)
+                wire = WireItem(
+                    src_port,
+                    dst_port,
+                    src_raw_attr=actual_src_attr,
+                    dst_raw_attr=dst_port.name,
+                    routing_mode=self.wire_routing_mode,
+                )
+                self.addItem(wire)
+                self.wires.append(wire)
+                src_port.refresh_inline_state()
+                dst_port.refresh_inline_state()
+                self._sync_node_connected_ports([src_port.node_item, dst_port.node_item])
+                self._assign_wire_lanes()
+            upd = getattr(self, "_virtual_wire_updater", None)
+            if upd is not None:
+                upd()
         self.plug_edited.emit(dst_port.node_item.node_name)
         self.graph_mutated.emit()
         return True
@@ -1666,6 +1841,9 @@ class GraphScene(QtWidgets.QGraphicsScene):
         dp.refresh_inline_state()
         self._sync_node_connected_ports([src_item, dst_item])
         self._assign_wire_lanes()
+        upd = getattr(self, "_virtual_wire_updater", None)
+        if upd is not None:
+            upd()
 
     def sync_input_disconnected(self, dst_node: str, dst_attr: str) -> None:
         """Incrementally remove wire(s) feeding dst_node.dst_attr without rebuilding the graph."""
@@ -1681,6 +1859,9 @@ class GraphScene(QtWidgets.QGraphicsScene):
         dp.refresh_inline_state()
         self._sync_node_connected_ports([dst_item])
         self._assign_wire_lanes()
+        upd = getattr(self, "_virtual_wire_updater", None)
+        if upd is not None:
+            upd()
 
     def sync_mapped_texture_nodes(
         self,
@@ -1998,6 +2179,12 @@ class GraphScene(QtWidgets.QGraphicsScene):
             w = sel_wires[0]
             mid = w.path().pointAtPercent(0.5)
             return self.insert_reroute_on_wire(w, mid)
+        sel_vwires = [it for it in self.selectedItems() if isinstance(it, VirtualWireItem)]
+        if sel_vwires:
+            vw = sel_vwires[0]
+            mid = vw.path().pointAtPercent(0.5)
+            self.virtual_pass_requested.emit(dict(vw.meta), mid)
+            return None
         self.status_message.emit("Hover over or select a wire, then press R (or double-click wire) to add a Pass / Reroute dot")
         return None
 
@@ -2058,9 +2245,15 @@ class GraphScene(QtWidgets.QGraphicsScene):
     def cut_wires_along_line(self, p1: QtCore.QPointF, p2: QtCore.QPointF) -> int:
         cut_path = QtGui.QPainterPath(p1)
         cut_path.lineTo(p2)
+        to_cut_v = [vw for vw in self.virtual_wires if vw.path().intersects(cut_path)]
+        v_cut_count = 0
+        for vw in to_cut_v:
+            if vw.meta:
+                self.virtual_wire_disconnected.emit(dict(vw.meta))
+                v_cut_count += 1
         to_cut = [w for w in self.wires if w.path().intersects(cut_path)]
         if not to_cut:
-            return 0
+            return v_cut_count
         affected: set[NodeItem] = set()
         seen_keys: set[tuple[str, str, str, str]] = set()
         cut_count = 0
@@ -2095,10 +2288,39 @@ class GraphScene(QtWidgets.QGraphicsScene):
             return
 
         sel_reroutes = [it for it in sel if isinstance(it, RerouteItem)]
+        sel_vpasses = [it for it in sel if isinstance(it, VirtualPassDotItem)]
+        sel_vwires = [it for it in sel if isinstance(it, VirtualWireItem)]
+        sel_groups = [it for it in sel if isinstance(it, GroupNodeItem)]
+        sel_refs = [it for it in sel if isinstance(it, ReferenceNodeItem)]
         sel_wires = [it for it in sel if isinstance(it, WireItem)]
         sel_nodes = [it for it in sel if isinstance(it, NodeItem)]
         sel_bds = [it for it in sel if isinstance(it, BackdropItem)]
         affected: set[NodeItem] = set()
+
+        if sel_refs:
+            for ri in list(sel_refs):
+                self.ref_remove_requested.emit(ri.target_node)
+            if not sel_groups and not sel_vpasses and not sel_vwires and not sel_wires and not sel_nodes and not sel_reroutes and not sel_bds:
+                return
+
+        if sel_groups:
+            for gi in list(sel_groups):
+                self.group_action_requested.emit("delete", gi.group_id)
+            if not sel_vpasses and not sel_vwires and not sel_wires and not sel_nodes and not sel_reroutes and not sel_bds:
+                return
+
+        if sel_vpasses:
+            for vp in sorted(sel_vpasses, key=lambda d: d.wp_index, reverse=True):
+                self.virtual_pass_removed.emit(vp.exposed_port, vp.wp_index)
+            if not sel_vwires and not sel_wires and not sel_nodes and not sel_reroutes and not sel_bds:
+                return
+
+        if sel_vwires:
+            for vw in list(sel_vwires):
+                if vw.meta:
+                    self.virtual_wire_disconnected.emit(dict(vw.meta))
+            if not sel_wires and not sel_nodes and not sel_reroutes and not sel_bds:
+                return
 
         # If ONLY reroutes (and maybe backdrops) are selected, remove dots safely without disconnecting Maya!
         if sel_reroutes and not sel_wires and not sel_nodes:
@@ -2178,6 +2400,11 @@ class GraphScene(QtWidgets.QGraphicsScene):
             self._sync_node_connected_ports(live_affected)
             self._assign_wire_lanes()
 
+        if sel_nodes or sel_wires:
+            upd = getattr(self, "_virtual_wire_updater", None)
+            if upd is not None:
+                upd()
+
         for bd in sel_bds:
             self._deleted_backdrop_uids.add(bd.uid)
             self._saved_backdrops.pop(bd.uid, None)
@@ -2223,6 +2450,9 @@ class GraphScene(QtWidgets.QGraphicsScene):
         if live_affected:
             self._sync_node_connected_ports(live_affected)
         self._assign_wire_lanes()
+        upd = getattr(self, "_virtual_wire_updater", None)
+        if upd is not None:
+            upd()
         self._sync_selection_state(emit_now=True)
         self.status_message.emit(f"Removed {len(sel_nodes)} node(s) from graph (kept in Maya scene)")
         return len(sel_nodes)
@@ -2326,6 +2556,9 @@ class GraphScene(QtWidgets.QGraphicsScene):
                 p.refresh_inline_state()
             self._sync_node_connected_ports([src_port.node_item, node_item, dst_port.node_item])
             self._assign_wire_lanes()
+            upd = getattr(self, "_virtual_wire_updater", None)
+            if upd is not None:
+                upd()
 
         self.status_message.emit(
             f"Inserted {node_item.node_name} between {src_port.node_item.node_name}.{src_raw} and {dst_port.node_item.node_name}.{dst_raw}"
@@ -2987,6 +3220,9 @@ class GraphScene(QtWidgets.QGraphicsScene):
                 ex += bd._width + 36.0
 
         self._realign_reroutes_after_layout()
+        post_cb = getattr(self, "_post_layout_callback", None)
+        if post_cb is not None:
+            post_cb()
         self._assign_wire_lanes()
         self.ensure_scene_rect_for_items()
         self.persist_layout_to_maya()
@@ -3476,6 +3712,20 @@ class GraphView(QtWidgets.QGraphicsView):
             self._scene.insert_reroute_at_cursor(scene_pos)
             event.accept()
             return
+        if key == QtCore.Qt.Key_G and (mods & QtCore.Qt.ControlModifier):
+            if mods & QtCore.Qt.ShiftModifier:
+                sel_grps = [it for it in self._scene.selectedItems() if isinstance(it, GroupNodeItem)]
+                if sel_grps:
+                    self._scene.group_ungroup_requested.emit(sel_grps[0].group_id)
+            else:
+                sel_nodes = [it for it in self._scene.selectedItems() if isinstance(it, NodeItem)]
+                self._scene.group_create_requested.emit(sel_nodes)
+            event.accept()
+            return
+        if key == QtCore.Qt.Key_U and not (mods & (QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier)):
+            self._scene.group_back_requested.emit()
+            event.accept()
+            return
         if key == QtCore.Qt.Key_G and not (mods & (QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier)):
             self._scene.toggle_grid_snap()
             event.accept()
@@ -3650,7 +3900,7 @@ class GraphView(QtWidgets.QGraphicsView):
             item = self.itemAt(pos)
             has_selected_nodes = any(isinstance(it, NodeItem) for it in self._scene.selectedItems())
             if not (item is None or item.isSelected() or (isinstance(item, BackdropItem) and has_selected_nodes)):
-                if isinstance(item, (NodeItem, BackdropItem, RerouteItem, WireItem)):
+                if isinstance(item, (NodeItem, BackdropItem, RerouteItem, WireItem, ReferenceNodeItem)):
                     self._scene.clearSelection()
                     item.setSelected(True)
             self._close_rmb_menu()
@@ -3909,9 +4159,105 @@ class GraphView(QtWidgets.QGraphicsView):
         backdrop_item = item if isinstance(item, BackdropItem) else None
         wire_item = item if isinstance(item, WireItem) else None
         reroute_item = item if isinstance(item, RerouteItem) else None
+        group_item = item if isinstance(item, GroupNodeItem) else None
+        ref_item = item if isinstance(item, ReferenceNodeItem) else None
 
         radial: dict[str, MarkingMenuItem] = {}
         list_items: list[MarkingMenuItem] = []
+
+        if isinstance(ref_item, ReferenceNodeItem):
+            tn = ref_item.target_node
+            radial["E"] = MarkingMenuItem(
+                "Go to Source Group",
+                lambda _n=tn: self._scene.ref_goto_source_requested.emit(_n),
+            )
+            radial["W"] = MarkingMenuItem(
+                "Replace Target...",
+                lambda _n=tn: self._scene.ref_replace_requested.emit(_n),
+            )
+            radial["S"] = MarkingMenuItem(
+                "Remove Reference (Keep Source)",
+                lambda _n=tn: self._scene.ref_remove_requested.emit(_n),
+            )
+            list_items.append(
+                MarkingMenuItem(
+                    f"Go to '{ref_item.source_group_name}' (Double-Click)",
+                    lambda _n=tn: self._scene.ref_goto_source_requested.emit(_n),
+                )
+            )
+            list_items.append(
+                MarkingMenuItem(
+                    "Replace Reference Target...",
+                    lambda _n=tn: self._scene.ref_replace_requested.emit(_n),
+                )
+            )
+            list_items.append(
+                MarkingMenuItem(
+                    "Open in Maya Attribute Editor",
+                    lambda _n=tn: maya_bridge.open_in_maya_attribute_editor(_n),
+                )
+            )
+            list_items.append(MarkingMenuItem("", is_separator=True))
+            list_items.append(
+                MarkingMenuItem(
+                    "Remove Reference (Keep Source)",
+                    lambda _n=tn: self._scene.ref_remove_requested.emit(_n),
+                )
+            )
+            return radial, list_items
+
+        if isinstance(group_item, GroupNodeItem):
+            gid = group_item.group_id
+            in_word = "Go In Sub" if not group_item.group.is_root_group else "Go In Group"
+            radial["E"] = MarkingMenuItem(
+                in_word,
+                lambda _gid=gid: self._scene.group_open_requested.emit(_gid),
+            )
+            radial["N"] = MarkingMenuItem(
+                f"Open '{group_item.group.name}'",
+                lambda _gid=gid: self._scene.group_open_requested.emit(_gid),
+            )
+            list_items.append(
+                MarkingMenuItem(
+                    "Rename Group...",
+                    lambda _gid=gid: self._scene.group_action_requested.emit("rename", _gid),
+                )
+            )
+            if not group_item.group.is_root_group:
+                radial["S"] = MarkingMenuItem(
+                    "Ungroup (Ctrl+Shift+G)",
+                    lambda _gid=gid: self._scene.group_ungroup_requested.emit(_gid),
+                )
+                list_items.append(
+                    MarkingMenuItem(
+                        "Delete Subgroup (Del)",
+                        lambda _gid=gid: self._scene.group_action_requested.emit("delete", _gid),
+                    )
+                )
+            else:
+                radial["S"] = MarkingMenuItem(
+                    "Delete Group (Keep Nodes)",
+                    lambda _gid=gid: self._scene.group_action_requested.emit("delete", _gid),
+                )
+            color_sub = [
+                MarkingMenuItem(
+                    "",
+                    lambda _gid=gid, hx=chex: self._scene.group_color_set_requested.emit(_gid, hx),
+                    color_hex=chex,
+                )
+                for _cname, chex in theme.BACKDROP_PRESETS
+            ]
+            color_sub.append(MarkingMenuItem("", is_separator=True))
+            color_sub.append(
+                MarkingMenuItem(
+                    "...",
+                    lambda _gid=gid: QtCore.QTimer.singleShot(
+                        0, lambda _g=_gid: self._scene.group_action_requested.emit("color", _g)
+                    ),
+                )
+            )
+            list_items.append(MarkingMenuItem("Change Color", submenu=color_sub))
+            return radial, list_items
 
         if isinstance(reroute_item, RerouteItem):
             sel_rrs = [it for it in self._scene.selectedItems() if isinstance(it, RerouteItem)]
@@ -4118,8 +4464,28 @@ class GraphView(QtWidgets.QGraphicsView):
             "Create Node...",
             lambda gp=global_pos, sp=scene_pos: self.open_tab_search(gp, sp),
         )
+        in_grp = bool(self._scene.active_group_id)
+        grp_word = "Subgroup" if in_grp else "Group"
+        if not in_grp:
+            radial["N"] = MarkingMenuItem(
+                "Create Group",
+                lambda: self._scene.group_create_requested.emit([]),
+            )
+            radial["E"] = MarkingMenuItem("Auto Layout", self._scene.auto_layout)
+            radial["SE"] = MarkingMenuItem("Frame All", self.frame_all)
+            list_items.append(
+                MarkingMenuItem("Create Group...", lambda: self._scene.group_create_requested.emit([]))
+            )
+            list_items.append(MarkingMenuItem("Auto Layout (L)", self._scene.auto_layout))
+            list_items.append(MarkingMenuItem("Frame All (A)", self.frame_all))
+            return radial, list_items
         radial["E"] = MarkingMenuItem("Select All in Graph", self._select_all_nodes)
-        radial["W"] = MarkingMenuItem("Auto Layout", self._scene.auto_layout)
+        back_lbl = "Out Sub" if getattr(self._scene, "active_group_is_subgroup", False) else "Out Group"
+        radial["W"] = MarkingMenuItem(back_lbl, self._scene.group_back_requested.emit)
+        radial["NW"] = MarkingMenuItem(
+            f"Create {grp_word} ({len(sel_nodes)})" if sel_nodes else f"Create {grp_word}",
+            lambda ns=list(sel_nodes): self._scene.group_create_requested.emit(ns),
+        )
         radial["SW"] = MarkingMenuItem(
             f"New {def_lbl}",
             lambda nt=def_nt, sp=scene_pos: self._scene.add_node_at(nt, sp),
@@ -4133,6 +4499,12 @@ class GraphView(QtWidgets.QGraphicsView):
         if sel_nodes:
             list_items.append(
                 MarkingMenuItem(
+                    f"Create {grp_word} from Selected ({len(sel_nodes)})  (Ctrl+G)",
+                    lambda ns=list(sel_nodes): self._scene.group_create_requested.emit(ns),
+                )
+            )
+            list_items.append(
+                MarkingMenuItem(
                     f"Create Backdrop Around Selected ({len(sel_nodes)})",
                     lambda sp=scene_pos: self._scene.create_backdrop_from_selection(scene_pos=sp),
                 )
@@ -4141,6 +4513,12 @@ class GraphView(QtWidgets.QGraphicsView):
                 MarkingMenuItem("Remove Selected from Graph", self._scene.remove_selected_from_graph)
             )
             list_items.append(MarkingMenuItem("", is_separator=True))
+        list_items.append(
+            MarkingMenuItem(
+                "Add Reference / Link...",
+                lambda sp=scene_pos: self._scene.ref_add_requested.emit(sp),
+            )
+        )
         list_items.append(MarkingMenuItem("Frame All (A)", self.frame_all))
         list_items.append(MarkingMenuItem("Reset Zoom (100%)", self.reset_zoom))
         list_items.append(MarkingMenuItem("Auto Layout (L)", self._scene.auto_layout))
@@ -4165,10 +4543,148 @@ class GraphView(QtWidgets.QGraphicsView):
         node_item = item if isinstance(item, NodeItem) else None
         backdrop_item = item if isinstance(item, BackdropItem) else None
         wire_item = item if isinstance(item, WireItem) else None
+        vwire_item = item if isinstance(item, VirtualWireItem) else None
         reroute_item = item if isinstance(item, RerouteItem) else None
+        group_item = item if isinstance(item, GroupNodeItem) else None
+        ref_item = item if isinstance(item, ReferenceNodeItem) else None
+        boundary_item = item if isinstance(item, GroupBoundaryItem) else None
 
         menu = QtWidgets.QMenu(self)
-        if isinstance(reroute_item, RerouteItem):
+        if isinstance(ref_item, ReferenceNodeItem):
+            tn = ref_item.target_node
+            act_go = QAction(f"Go to '{ref_item.source_group_name}' (Double-Click)", menu)
+            act_go.triggered.connect(lambda _=False, _n=tn: self._scene.ref_goto_source_requested.emit(_n))
+            menu.addAction(act_go)
+            act_rep = QAction("Replace Reference Target...", menu)
+            act_rep.triggered.connect(lambda _=False, _n=tn: self._scene.ref_replace_requested.emit(_n))
+            menu.addAction(act_rep)
+            menu.addSeparator()
+            act_add_in = QAction("Add Input Port...", menu)
+            act_add_in.triggered.connect(lambda _=False, _n=tn: self._scene.ref_add_port_requested.emit(_n, "in"))
+            menu.addAction(act_add_in)
+            is_sg_ref = False
+            try:
+                import maya.cmds as cmds
+
+                is_sg_ref = cmds.objExists(tn) and cmds.nodeType(tn) == "shadingEngine"
+            except Exception:
+                is_sg_ref = False
+            if not is_sg_ref:
+                act_add_out = QAction("Add Output Port...", menu)
+                act_add_out.triggered.connect(lambda _=False, _n=tn: self._scene.ref_add_port_requested.emit(_n, "out"))
+                menu.addAction(act_add_out)
+            menu.addSeparator()
+            act_ae = QAction("Open in Maya Attribute Editor", menu)
+            act_ae.triggered.connect(lambda _=False, _n=tn: maya_bridge.open_in_maya_attribute_editor(_n))
+            menu.addAction(act_ae)
+            menu.addSeparator()
+            act_rm_r = QAction("Remove Reference (Keep Source)", menu)
+            act_rm_r.triggered.connect(lambda _=False, _n=tn: self._scene.ref_remove_requested.emit(_n))
+            menu.addAction(act_rm_r)
+            return menu
+        if isinstance(vwire_item, VirtualWireItem):
+            kind = str(vwire_item.meta.get("kind") or "")
+            if kind in ("boundary_in", "boundary_out"):
+                act_ins_vp = QAction("Insert Pass / Reroute Dot (R / Double-Click)", menu)
+                act_ins_vp.triggered.connect(
+                    lambda _=False, m=dict(vwire_item.meta), sp=scene_pos: self._scene.virtual_pass_requested.emit(m, sp)
+                )
+                menu.addAction(act_ins_vp)
+                menu.addSeparator()
+            label = (
+                "Disconnect & Unexpose Port (Del)"
+                if kind in ("boundary_in", "boundary_out")
+                else "Disconnect Wire (Del)"
+            )
+            act_disc_v = QAction(label, menu)
+            act_disc_v.triggered.connect(
+                lambda _=False, m=dict(vwire_item.meta): self._scene.virtual_wire_disconnected.emit(m)
+            )
+            menu.addAction(act_disc_v)
+            return menu
+        elif isinstance(group_item, GroupNodeItem):
+            act_open = QAction(f"Open '{group_item.group.name}' (Double-Click)", menu)
+            act_open.triggered.connect(lambda _=False, gid=group_item.group_id: self._scene.group_open_requested.emit(gid))
+            menu.addAction(act_open)
+            act_ren = QAction("Rename Group...", menu)
+            act_ren.triggered.connect(
+                lambda _=False, gid=group_item.group_id: self._scene.group_action_requested.emit("rename", gid)
+            )
+            menu.addAction(act_ren)
+
+            m_col = menu.addMenu("Change Color")
+            swatch_host = QtWidgets.QWidget(m_col)
+            sw_lay = QtWidgets.QHBoxLayout(swatch_host)
+            sw_lay.setContentsMargins(6, 5, 6, 5)
+            sw_lay.setSpacing(4)
+            cur_hx = (group_item.group.color or "#E5A93C").upper()
+            for cname, chex in theme.BACKDROP_PRESETS:
+                btn = QtWidgets.QPushButton(swatch_host)
+                btn.setFixedSize(20, 20)
+                btn.setToolTip(cname)
+                btn.setCursor(QtCore.Qt.PointingHandCursor)
+                bcol = "#FFFFFF" if chex.upper() == cur_hx else "#26282E"
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {chex}; border: 1.5px solid {bcol}; border-radius: 3px; }}"
+                    "QPushButton:hover { border: 1.5px solid #FFFFFF; }"
+                )
+                btn.clicked.connect(
+                    lambda _=False, gid=group_item.group_id, hx=chex, _m=menu: (
+                        _m.close(),
+                        self._scene.group_color_set_requested.emit(gid, hx),
+                    )
+                )
+                sw_lay.addWidget(btn)
+            btn_more = QtWidgets.QPushButton("...", swatch_host)
+            btn_more.setFixedSize(22, 20)
+            btn_more.setToolTip("Custom Color...")
+            btn_more.setCursor(QtCore.Qt.PointingHandCursor)
+            btn_more.setStyleSheet(
+                "QPushButton { background-color: #363A42; color: #F3F4F6; border: 1px solid #585E6A; "
+                "border-radius: 3px; font-weight: 700; padding: 0px; }"
+                "QPushButton:hover { background-color: #4A505C; border-color: #FFFFFF; }"
+            )
+            btn_more.clicked.connect(
+                lambda _=False, gid=group_item.group_id, _m=menu: (
+                    _m.close(),
+                    QtCore.QTimer.singleShot(
+                        0, lambda _g=gid: self._scene.group_action_requested.emit("color", _g)
+                    ),
+                )
+            )
+            sw_lay.addWidget(btn_more)
+            wa = QtWidgets.QWidgetAction(m_col)
+            wa.setDefaultWidget(swatch_host)
+            m_col.addAction(wa)
+            menu.addSeparator()
+            act_ug = QAction("Ungroup (Ctrl+Shift+G)", menu)
+            act_ug.triggered.connect(
+                lambda _=False, gid=group_item.group_id: self._scene.group_ungroup_requested.emit(gid)
+            )
+            menu.addAction(act_ug)
+            act_del = QAction("Delete Group (Keep Nodes)", menu)
+            act_del.triggered.connect(
+                lambda _=False, gid=group_item.group_id: self._scene.group_action_requested.emit("delete", gid)
+            )
+            menu.addAction(act_del)
+            return menu
+        elif isinstance(boundary_item, GroupBoundaryItem):
+            kind_lbl = "Output" if boundary_item.kind == "output" else "Input"
+            act_exp = QAction(f"Expose Attribute to Group {kind_lbl}...", menu)
+            act_exp.triggered.connect(
+                lambda _=False, gid=boundary_item.group_id, k=boundary_item.kind: self._scene.group_expose_requested.emit(gid, k)
+            )
+            menu.addAction(act_exp)
+            if boundary_item.ports:
+                m_rm = menu.addMenu("Remove Exposed Port")
+                for ep in boundary_item.ports:
+                    act_rm = QAction(f"{ep.label} ({ep.node_name}.{ep.attr_name})", m_rm)
+                    act_rm.triggered.connect(
+                        lambda _=False, gid=boundary_item.group_id, pid=ep.id: self._scene.group_unexpose_requested.emit(gid, pid)
+                    )
+                    m_rm.addAction(act_rm)
+            return menu
+        elif isinstance(reroute_item, RerouteItem):
             sel_rrs = [it for it in self._scene.selectedItems() if isinstance(it, RerouteItem)]
             targets_rr = sel_rrs if (reroute_item in sel_rrs and sel_rrs) else [reroute_item]
             act_rm_rr = QAction(
@@ -4193,6 +4709,18 @@ class GraphView(QtWidgets.QGraphicsView):
             return menu
         elif isinstance(node_item, NodeItem):
             target_for_bd = sel_nodes if (node_item in sel_nodes and len(sel_nodes) > 0) else [node_item]
+            grp_word = "Subgroup" if self._scene.active_group_id else "Group"
+            act_mk_grp = QAction(
+                f"Create {grp_word} from Selected ({len(target_for_bd)})  (Ctrl+G)"
+                if len(target_for_bd) > 1
+                else f"Create {grp_word} from Node  (Ctrl+G)",
+                menu,
+            )
+            act_mk_grp.triggered.connect(
+                lambda _=False, ns=list(target_for_bd): self._scene.group_create_requested.emit(ns)
+            )
+            menu.addAction(act_mk_grp)
+
             act_bd_sel = QAction(
                 f"Create Backdrop Around Selected ({len(target_for_bd)})" if len(target_for_bd) > 1 else "Create Backdrop Around Node (Shift+B)",
                 menu,
@@ -4362,13 +4890,39 @@ class GraphView(QtWidgets.QGraphicsView):
             )
             menu.addAction(act_del_bd)
         else:
+            grp_word = "Subgroup" if self._scene.active_group_id else "Group"
+            if not self._scene.active_group_id:
+                act_create_grp = QAction("Create Group...", menu)
+                act_create_grp.triggered.connect(lambda: self._scene.group_create_requested.emit([]))
+                menu.addAction(act_create_grp)
+                menu.addSeparator()
+                act_layout = QAction("Auto Layout (L)", menu)
+                act_layout.triggered.connect(self._scene.auto_layout)
+                menu.addAction(act_layout)
+                act_frame = QAction("Frame All (A)", menu)
+                act_frame.triggered.connect(self.frame_all)
+                menu.addAction(act_frame)
+                return menu
             if sel_nodes:
+                act_mk_grp = QAction(f"Create {grp_word} from Selected ({len(sel_nodes)})  (Ctrl+G)", menu)
+                act_mk_grp.triggered.connect(
+                    lambda _=False, ns=list(sel_nodes): self._scene.group_create_requested.emit(ns)
+                )
+                menu.addAction(act_mk_grp)
                 act_bd_sel = QAction(f"Create Backdrop Around Selected ({len(sel_nodes)})  (Shift+B)", menu)
                 act_bd_sel.triggered.connect(
                     lambda _=False, pos=scene_pos: self._scene.create_backdrop_from_selection(scene_pos=pos)
                 )
                 menu.addAction(act_bd_sel)
                 menu.addSeparator()
+
+            act_create_grp = QAction(f"Create Empty {grp_word}...", menu)
+            act_create_grp.triggered.connect(lambda: self._scene.group_create_requested.emit([]))
+            menu.addAction(act_create_grp)
+
+            act_add_ref = QAction("Add Reference / Link...", menu)
+            act_add_ref.triggered.connect(lambda _=False, sp=scene_pos: self._scene.ref_add_requested.emit(sp))
+            menu.addAction(act_add_ref)
 
             act_create = QAction("Create Node... (Tab)", menu)
             act_create.triggered.connect(lambda: self.open_tab_search(global_pos, scene_pos))

@@ -2150,6 +2150,71 @@ class QuickInspectorPanel(QtWidgets.QWidget):
         self._sections.append(sec)
         self._form.addWidget(sec)
 
+    def inspect_group(self, group: Any, on_open: Any = None) -> None:
+        """Display exposed Group Input parameters as full editable StormShade Inspector controls."""
+        self._current_node = ""
+        self._current_type = ""
+        self._clear_form()
+        if group is None:
+            self.inspect_node("", force=True)
+            return
+
+        self._name_edit.setEnabled(False)
+        self._name_edit.setText(str(group.name))
+        kind = "Container" if getattr(group, "is_root_group", False) else "Subgroup"
+        inputs = list(getattr(group, "inputs", []) or [])
+        outputs = list(getattr(group, "outputs", []) or [])
+        self._type_lbl.setText(f"{kind} · {len(inputs)} Input(s), {len(outputs)} Output(s)")
+        self._presets_btn.setEnabled(False)
+        self._maya_ae_btn.setEnabled(False)
+        if self._preview_sphere:
+            self._preview_sphere.setVisible(False)
+
+        sec = _CollapsibleSection("EXPOSED INPUTS", expanded=True)
+        sec_lay = sec.body_layout
+        ramp_cache: dict[str, dict[str, dict[str, Any]]] = {}
+        added = 0
+        for ep in inputs:
+            if not maya_bridge._node_exists(ep.node_name):
+                continue
+            r_map = ramp_cache.get(ep.node_name)
+            if r_map is None:
+                r_map = {r["attr"]: r for r in maya_bridge.get_node_ramp_attrs(ep.node_name)}
+                ramp_cache[ep.node_name] = r_map
+            r_spec = r_map.get(ep.attr_name)
+            if r_spec is not None:
+                self._add_ramp_section(
+                    ep.node_name,
+                    r_spec,
+                    expanded=True,
+                    parent_section=sec,
+                    depth=1,
+                )
+                added += 1
+                continue
+            info = maya_bridge.get_plug_info(ep.node_name, ep.attr_name)
+            if not info or not info.get("exists"):
+                continue
+            self._add_attr_row(
+                info,
+                sec_lay,
+                notify_node=ep.node_name,
+                label_override=ep.label or ep.attr_name,
+                section=sec,
+            )
+            added += 1
+
+        if added == 0:
+            empty_lbl = QtWidgets.QLabel(
+                "No inputs exposed yet.\nDouble-click this Group and drag any port\nonto 'Group Input' to expose it here."
+            )
+            empty_lbl.setWordWrap(True)
+            empty_lbl.setStyleSheet("color: #9CA3AF; font-size: 11px; padding: 8px 4px;")
+            sec_lay.addWidget(empty_lbl)
+
+        self._add_section(sec)
+        self._form.setAlignment(QtCore.Qt.AlignTop)
+
     def inspect_node(self, node_name: str, force: bool = False) -> None:
         if not force and node_name == self._current_node:
             return
@@ -2194,7 +2259,7 @@ class QuickInspectorPanel(QtWidgets.QWidget):
 
         # 1. File / Texture Node UI (top texture preview card + linked UV placement + AE sections)
         if self._current_type in ("file", "RedshiftNormalMap"):
-            tex_attr = "fileTextureName" if self._current_type == "file" else "tex0"
+            tex_attr = "fileTextureName" if self._current_type == "file" else ("filePath" if self._current_type == "StormTextureSampler" else ("imageFile" if self._current_type == "StormTriplanar" else "tex0"))
             used_attrs.add(tex_attr)
             skip = {tex_attr, "colorSpace"} if self._current_type == "file" else {tex_attr}
             self._build_texture_panel(node_name, tex_attr)
@@ -2226,6 +2291,8 @@ class QuickInspectorPanel(QtWidgets.QWidget):
 
         # 2. Maya AE Template-Driven UI (handles Ramp, RemapHsv/Color/Value, all RS/Maya materials & utilities)
         elif tmpl is not None:
+            if self._current_type == "StormMaterial":
+                self._append_storm_material_preset_section(node_name)
             used_attrs.update(
                 self._build_ae_template_ui(
                     node_name,
@@ -2233,6 +2300,8 @@ class QuickInspectorPanel(QtWidgets.QWidget):
                     ramp_specs_by_attr=ramp_specs_by_attr,
                 )
             )
+            if self._current_type == "StormNoise":
+                self._attach_storm_noise_visual_picker(node_name)
             excluded_extra.update(tmpl.suppressed)
 
             # Append any auto-detected ramps not explicitly listed in AE template
@@ -2273,6 +2342,10 @@ class QuickInspectorPanel(QtWidgets.QWidget):
 
             for r_idx, r_spec in enumerate(ramp_specs):
                 self._add_ramp_section(node_name, r_spec, expanded=(r_idx < 3))
+
+        # Renderer-specific sections for shadingEngine (StormRender Material ID, Redshift, Arnold)
+        if self._current_type == "shadingEngine":
+            used_attrs.update(self._append_shading_engine_renderer_sections(node_name, used_attrs))
 
         # Catch-all Additional Attributes (full Maya AE coverage, lazy-loaded when expanded)
         self._append_additional_attrs_section(node_name, used_attrs | excluded_extra)
@@ -2323,6 +2396,7 @@ class QuickInspectorPanel(QtWidgets.QWidget):
             parent_section.register_child_section(sec)
         else:
             self._add_section(sec)
+        self._form.setAlignment(QtCore.Qt.AlignTop)
         return sec
 
     @staticmethod
@@ -2526,6 +2600,7 @@ class QuickInspectorPanel(QtWidgets.QWidget):
 
             sec = _CollapsibleSection("Attributes", expanded=True, lazy_builder=populate, depth=0)
             self._add_section(sec)
+        self._form.setAlignment(QtCore.Qt.AlignTop)
 
         for item in tmpl.root_items:
             if isinstance(item, ae_template.AESection):
@@ -2569,7 +2644,294 @@ class QuickInspectorPanel(QtWidgets.QWidget):
 
         sec = _CollapsibleSection(title, expanded=expanded, has_active=has_active, lazy_builder=populate)
         self._add_section(sec)
+        self._form.setAlignment(QtCore.Qt.AlignTop)
         return sec
+
+    @staticmethod
+    def _import_storm_script_module(mod_name: str):
+        """Dynamically import a StormRender helper module without hardcoding install paths."""
+        import importlib
+        import sys
+
+        try:
+            return importlib.import_module(mod_name)
+        except Exception:
+            pass
+        try:
+            import maya.cmds as cmds
+
+            if cmds.pluginInfo("StormRenderLoader", q=True, loaded=True):
+                p = cmds.pluginInfo("StormRenderLoader", q=True, path=True) or ""
+                if p:
+                    with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                        for line in f:
+                            if "_SCRIPTS_DIR" in line and "=" in line:
+                                sdir = line.split("=", 1)[1].strip().strip('"\' ')
+                                if sdir and sdir not in sys.path:
+                                    sys.path.insert(0, sdir)
+                                break
+            return importlib.import_module(mod_name)
+        except Exception:
+            return None
+
+    def _attach_storm_noise_visual_picker(self, node_name: str) -> None:
+        """Embed the 5x4 visual thumbnail grid inside StormNoise's 'Noise Type (Visual Picker)' section."""
+        import os
+        import maya.cmds as cmds
+
+        snt = self._import_storm_script_module("storm_noise_thumbs")
+        if snt is None:
+            return
+        names = list(getattr(snt, "NOISE_NAMES", []))
+        thumb_dir = str(getattr(snt, "THUMB_DIR", ""))
+        if not names or not thumb_dir or not os.path.isdir(thumb_dir):
+            return
+
+        # Find the existing 'Noise Type (Visual Picker)' section (or create one at top if missing)
+        target_sec: _CollapsibleSection | None = None
+        for i in range(self._form.count()):
+            w = self._form.itemAt(i).widget()
+            if isinstance(w, _CollapsibleSection) and "noise type" in w._title.lower():
+                target_sec = w
+                break
+        if target_sec is None:
+            target_sec = _CollapsibleSection("Noise Type (Visual Picker)", expanded=True)
+            self._add_section(target_sec)
+
+        if target_sec._lazy_builder is not None:
+            target_sec._ensure_populated()
+
+        cur_idx = 0
+        try:
+            if cmds.attributeQuery("noiseType", node=node_name, exists=True):
+                cur_idx = int(cmds.getAttr(f"{node_name}.noiseType") or 0)
+        except Exception:
+            cur_idx = 0
+
+        grid_host = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(grid_host)
+        grid.setContentsMargins(2, 6, 2, 4)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+
+        buttons: list[QtWidgets.QToolButton] = []
+        _normal_qss = (
+            "QToolButton { background-color: #2A2A2A; border: 1px solid #444444; "
+            "border-radius: 3px; color: #CCCCCC; font-size: 9px; padding: 3px; }"
+            "QToolButton:hover { background-color: #383838; border-color: #6B7280; }"
+        )
+        _active_qss = (
+            "QToolButton { background-color: #1E3A5F; border: 2px solid #3B9EFF; "
+            "border-radius: 3px; color: #FFFFFF; font-size: 9px; font-weight: 600; padding: 2px; }"
+        )
+
+        def _update_highlight(selected: int) -> None:
+            for i, b in enumerate(buttons):
+                b.setStyleSheet(_active_qss if i == selected else _normal_qss)
+
+        def _pick(idx: int, n: str = node_name) -> None:
+            try:
+                with maya_bridge.undo_chunk(f"StormNoise Type: {names[idx]}"):
+                    cmds.setAttr(f"{n}.noiseType", int(idx))
+                _update_highlight(idx)
+                self.plug_changed.emit(n)
+                self.status_message.emit(f"Set {n}.noiseType = {names[idx]}")
+                QtCore.QTimer.singleShot(
+                    0,
+                    lambda: self.inspect_node(n, force=True) if shiboken.isValid(self) and self._current_node == n else None,
+                )
+            except Exception as exc:
+                self.status_message.emit(f"Failed to set noiseType: {exc}")
+
+        cols = 5
+        for idx, label in enumerate(names):
+            btn = QtWidgets.QToolButton()
+            btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
+            btn.setCursor(QtCore.Qt.PointingHandCursor)
+            btn.setFixedSize(62, 68)
+            btn.setToolTip(f"{idx}: {label}")
+            short = label if len(label) <= 11 else label[:10] + "…"
+            btn.setText(short)
+            img_path = os.path.join(thumb_dir, f"noise_{idx:02d}.png")
+            if os.path.isfile(img_path):
+                pix = QtGui.QPixmap(img_path)
+                if not pix.isNull():
+                    btn.setIcon(QtGui.QIcon(pix.scaled(48, 48, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)))
+                    btn.setIconSize(QtCore.QSize(48, 48))
+            btn.setStyleSheet(_active_qss if idx == cur_idx else _normal_qss)
+            btn.clicked.connect(lambda _=False, i=idx: _pick(i))
+            buttons.append(btn)
+            grid.addWidget(btn, idx // cols, idx % cols)
+
+        target_sec.body_layout.addWidget(grid_host)
+
+    def _append_storm_material_preset_section(self, node_name: str) -> None:
+        """Render the 'Presets' section from AEStormMaterialTemplate.mel dynamically (no hardcoded install path)."""
+        smp = self._import_storm_script_module("storm_material_presets")
+        if smp is None:
+            return
+        try:
+            names = list(smp.preset_names()) if hasattr(smp, "preset_names") else list(getattr(smp, "PRESETS", {}).keys())
+        except Exception:
+            return
+        if not names:
+            return
+
+        sec = _CollapsibleSection("Presets", expanded=True)
+        row = QtWidgets.QWidget()
+        rl = QtWidgets.QHBoxLayout(row)
+        rl.setContentsMargins(2, 2, 2, 2)
+        rl.setSpacing(6)
+        lbl = QtWidgets.QLabel("Preset")
+        lbl.setFixedWidth(120)
+        lbl.setStyleSheet("color: #CCCCCC; font-size: 11px;")
+        combo = QtWidgets.QComboBox()
+        combo.addItem("Select Preset...")
+        for pname in names:
+            combo.addItem(str(pname))
+        combo.setToolTip("Apply a StormMaterial preset (same presets as Maya Attribute Editor)")
+
+        def _on_preset_selected(text: str, n: str = node_name, cb: QtWidgets.QComboBox = combo) -> None:
+            if not text or text == "Select Preset...":
+                return
+            try:
+                with maya_bridge.undo_chunk(f"StormMaterial Preset: {text}"):
+                    smp.apply_preset(n, text)
+                self.plug_changed.emit(n)
+                self.status_message.emit(f"Applied preset '{text}' to {n}")
+                QtCore.QTimer.singleShot(0, lambda: self.inspect_node(n, force=True) if shiboken.isValid(self) and self._current_node == n else None)
+            except Exception as exc:
+                self.status_message.emit(f"Failed to apply preset '{text}': {exc}")
+            finally:
+                cb.blockSignals(True)
+                cb.setCurrentIndex(0)
+                cb.blockSignals(False)
+
+        combo.currentTextChanged.connect(_on_preset_selected)
+        rl.addWidget(lbl)
+        rl.addWidget(combo, 1)
+        sec.body_layout.addWidget(row)
+        self._add_section(sec)
+
+    def _append_shading_engine_renderer_sections(self, node_name: str, used_attrs: set[str]) -> set[str]:
+        """Auto-detect and group shadingEngine attributes for ANY installed renderer (Redshift, V-Ray, Arnold, StormRender, RenderMan, Octane...)."""
+        import re
+        import maya.cmds as cmds
+
+        added: set[str] = set()
+        cur_ren = (maya_bridge.get_active_renderer() or "").lower()
+        all_attrs = [(a, nice) for a, nice in maya_bridge.get_all_editable_attrs(node_name) if a not in used_attrs]
+
+        renderer_specs = (
+            ("Redshift", "redshift", ("rs",)),
+            ("StormRender", "storm", ("storm",)),
+            ("Arnold", "arnold", ("ai", "mtoa")),
+            ("V-Ray", "vray", ("vray", "v_ray")),
+            ("RenderMan", "renderman", ("rman", "pxr")),
+            ("Octane", "octane", ("oct", "octane")),
+            ("Maxwell", "maxwell", ("mx", "maxwell")),
+        )
+
+        def _strip_prefix_label(attr: str, nice: str, prefixes: tuple[str, ...]) -> str:
+            low = attr.lower()
+            for pfx in prefixes:
+                if low.startswith(pfx) and len(attr) > len(pfx):
+                    rest = attr[len(pfx):].lstrip("_")
+                    if rest and (rest[0].isupper() or attr[len(pfx):].startswith("_")):
+                        words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", rest).replace("_", " ").strip()
+                        return words[:1].upper() + words[1:] if words else nice
+            return nice
+
+        def _match_renderer(attr: str, prefixes: tuple[str, ...]) -> bool:
+            low = attr.lower()
+            for pfx in prefixes:
+                if low.startswith(pfx) and len(attr) > len(pfx):
+                    nxt = attr[len(pfx)]
+                    if nxt.isupper() or nxt == "_":
+                        return True
+            return False
+
+        # Group detected attributes per renderer
+        for sec_title, ren_key, prefixes in renderer_specs:
+            matched = [(a, _strip_prefix_label(a, nice, prefixes)) for a, nice in all_attrs if _match_renderer(a, prefixes)]
+
+            if ren_key == "storm":
+                storm_loaded = False
+                try:
+                    avail_ren = [r.lower() for r in (cmds.renderer(q=True, namesOfAvailableRenderers=True) or [])]
+                    storm_loaded = bool(cmds.pluginInfo("StormRenderLoader", q=True, loaded=True)) or any("storm" in r for r in avail_ren)
+                except Exception:
+                    storm_loaded = False
+                has_storm_id = cmds.attributeQuery("stormMaterialID", node=node_name, exists=True)
+                if not (matched or storm_loaded or has_storm_id or "storm" in cur_ren):
+                    continue
+                added.add("stormMaterialID")
+                added.update(a for a, _ in matched)
+
+                def _pop_storm(sec: _CollapsibleSection, _items: list[tuple[str, str]] = matched) -> None:
+                    row = QtWidgets.QWidget()
+                    rl = QtWidgets.QHBoxLayout(row)
+                    rl.setContentsMargins(2, 2, 2, 2)
+                    rl.setSpacing(6)
+                    lbl = QtWidgets.QLabel("Material ID")
+                    lbl.setFixedWidth(120)
+                    lbl.setStyleSheet("color: #CCCCCC; font-size: 11px;")
+                    spin = QtWidgets.QSpinBox()
+                    spin.setRange(0, 100)
+                    val = 0
+                    if cmds.attributeQuery("stormMaterialID", node=node_name, exists=True):
+                        try:
+                            val = int(cmds.getAttr(f"{node_name}.stormMaterialID") or 0)
+                        except Exception:
+                            val = 0
+                    spin.setValue(val)
+                    spin.setToolTip("StormRender Material ID (stormMaterialID, 0 = auto, >0 = custom ID)")
+
+                    def _on_storm_id_changed(v: int, n: str = node_name) -> None:
+                        try:
+                            if not cmds.attributeQuery("stormMaterialID", node=n, exists=True):
+                                cmds.addAttr(n, ln="stormMaterialID", nn="Material ID", at="long", min=0, max=100, dv=0, keyable=True)
+                            cmds.setAttr(f"{n}.stormMaterialID", int(v))
+                            self.plug_changed.emit(n)
+                            self.status_message.emit(f"Set {n}.stormMaterialID = {int(v)}")
+                        except Exception as exc:
+                            self.status_message.emit(f"Failed to set stormMaterialID: {exc}")
+
+                    spin.valueChanged.connect(_on_storm_id_changed)
+                    rl.addWidget(lbl)
+                    rl.addWidget(spin, 1)
+                    sec.body_layout.addWidget(row)
+                    for attr, lbl_txt in _items:
+                        if attr == "stormMaterialID":
+                            continue
+                        info = maya_bridge.get_plug_info(node_name, attr)
+                        if info.get("exists"):
+                            self._add_attr_row(info, sec.body_layout, label_override=lbl_txt, map_mode="none", section=sec)
+
+                self._add_section(
+                    _CollapsibleSection(
+                        sec_title,
+                        expanded=(ren_key in cur_ren or has_storm_id),
+                        lazy_builder=_pop_storm,
+                    )
+                )
+                continue
+
+            if not matched:
+                continue
+            added.update(a for a, _ in matched)
+
+            def _pop_ren(sec: _CollapsibleSection, _items: list[tuple[str, str]] = matched) -> None:
+                for attr, lbl_txt in _items:
+                    info = maya_bridge.get_plug_info(node_name, attr)
+                    if info.get("exists"):
+                        self._add_attr_row(info, sec.body_layout, label_override=lbl_txt, map_mode="none", section=sec)
+
+            self._add_section(
+                _CollapsibleSection(sec_title, expanded=(ren_key in cur_ren), lazy_builder=_pop_ren)
+            )
+
+        return added
 
     def _append_additional_attrs_section(self, node_name: str, used_attrs: set[str]) -> None:
         all_attrs = maya_bridge.get_all_editable_attrs(node_name)
@@ -2602,6 +2964,7 @@ class QuickInspectorPanel(QtWidgets.QWidget):
             lazy_builder=populate,
         )
         self._add_section(sec)
+        self._form.setAlignment(QtCore.Qt.AlignTop)
 
     def _refresh_sphere_preview(self, node_name: str) -> None:
         if self._preview_sphere is None or not maya_bridge._node_exists(node_name):
@@ -2856,6 +3219,7 @@ class QuickInspectorPanel(QtWidgets.QWidget):
 
         sec = _CollapsibleSection(f"UV Placement ({p2d_node})", expanded=True, lazy_builder=populate)
         self._add_section(sec)
+        self._form.setAlignment(QtCore.Qt.AlignTop)
 
     @staticmethod
     def _make_label(text: str, tooltip: str) -> QtWidgets.QLabel:
@@ -3636,15 +4000,23 @@ class QuickInspectorPanel(QtWidgets.QWidget):
             row.addWidget(cs_combo, 1)
             row_widgets.append(cs_combo)
 
-        elif map_mode == "file" or attr in ("fileTextureName", "tex0"):
+        elif map_mode == "file" or self._is_file_path_attr(attr, attr_type):
             edit = QtWidgets.QLineEdit(str(val or ""))
             edit.setFixedHeight(21)
             edit.setStyleSheet(_CONTROL_FIELD_QSS)
             edit.editingFinished.connect(lambda e=edit: self._apply_value(node, attr, e.text(), emit_target))
             row.addWidget(edit, 1)
-            browse = QtWidgets.QPushButton("...")
+            browse = QtWidgets.QPushButton()
             browse.setFixedSize(24, 21)
-            browse.setStyleSheet("padding: 0px;")
+            browse.setIcon(self._make_folder_icon())
+            browse.setIconSize(QtCore.QSize(13, 13))
+            browse.setToolTip(f"Browse file for {display_label}...")
+            browse.setCursor(QtCore.Qt.PointingHandCursor)
+            browse.setStyleSheet(
+                "QPushButton { background: #484848; border: 1px solid #606060; color: #DCDCDC; "
+                "border-radius: 2px; padding: 0px; }"
+                "QPushButton:hover { background: #5E5E5E; border-color: #828282; }"
+            )
             browse.clicked.connect(lambda _=False, e=edit: self._browse_file(node, attr, e, emit_target))
             row.addWidget(browse)
             row_widgets.extend([edit, browse])
@@ -3842,14 +4214,77 @@ class QuickInspectorPanel(QtWidgets.QWidget):
                 self._refresh_sphere_preview(node)
             self.plug_changed.emit(emit_target)
 
+    @staticmethod
+    def _is_file_path_attr(attr: str, attr_type: str) -> bool:
+        if attr in (
+            "fileTextureName",
+            "tex0",
+            "filePath",
+            "imageFile",
+            "vdbPath",
+            "stormVdbPath",
+            "stormHdriPath",
+            "stormBackPlatePath",
+            "stormGoboPath",
+            "filename",
+            "fileName",
+            "cacheFileName",
+            "usdFilePath",
+            "abc_File",
+        ):
+            return True
+        if attr_type != "string":
+            return False
+        low = attr.lower()
+        return low.endswith(("vdbpath", "filepath", "hdripath", "gobopath", "platepath", "filename"))
+
+    @staticmethod
+    def _make_folder_icon() -> QtGui.QIcon:
+        pix = QtGui.QPixmap(16, 16)
+        pix.fill(QtCore.Qt.transparent)
+        p = QtGui.QPainter(pix)
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        pen = QtGui.QPen(QtGui.QColor("#DCDCDC"), 1.25)
+        pen.setJoinStyle(QtCore.Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(QtGui.QColor(220, 220, 220, 42))
+        path = QtGui.QPainterPath()
+        path.moveTo(2.0, 4.5)
+        path.lineTo(6.2, 4.5)
+        path.lineTo(7.6, 6.2)
+        path.lineTo(14.0, 6.2)
+        path.lineTo(14.0, 12.8)
+        path.lineTo(2.0, 12.8)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.end()
+        return QtGui.QIcon(pix)
+
     def _browse_file(self, node: str, attr: str, edit: QtWidgets.QLineEdit, emit_target: str) -> None:
-        cur = edit.text() or ""
-        start_dir = os.path.dirname(cur) if os.path.isfile(cur) else cur
+        cur = (edit.text() or "").strip()
+        if cur and os.path.isfile(cur):
+            start_dir = os.path.dirname(cur)
+        elif cur and os.path.isdir(cur):
+            start_dir = cur
+        elif cur and os.path.isdir(os.path.dirname(cur)):
+            start_dir = os.path.dirname(cur)
+        else:
+            start_dir = ""
+        low = attr.lower()
+        if "vdb" in low or "volume" in low:
+            title = f"Select Volume File for {node}"
+            file_filter = "OpenVDB / Volume Files (*.vdb *.svb *.svb1 *.nvdb);;All Files (*.*)"
+        elif "hdri" in low or "hdr" in low:
+            title = f"Select HDRI / Environment for {node}"
+            file_filter = "HDR / EXR Images (*.hdr *.exr *.tif *.tiff);;All Files (*.*)"
+        else:
+            title = f"Select File for {node}"
+            file_filter = "Images (*.png *.jpg *.jpeg *.tif *.tiff *.exr *.tx *.hdr *.tga);;All Files (*.*)"
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
-            f"Select Texture for {node}",
+            title,
             start_dir,
-            "Images (*.png *.jpg *.jpeg *.tif *.tiff *.exr *.tx *.hdr *.tga);;All Files (*.*)",
+            file_filter,
         )
         if path:
             edit.setText(path)
