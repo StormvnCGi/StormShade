@@ -175,6 +175,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         scene.ref_remove_requested.connect(self._remove_reference_from_active_group)
         scene.ref_replace_requested.connect(self._replace_reference_dialog)
         scene.ref_add_port_requested.connect(self._add_reference_port_dialog)
+        scene.ref_pull_into_group_requested.connect(self._pull_reference_into_active_group)
         scene.ref_goto_source_requested.connect(self._goto_reference_source)
         scene.selectionChanged.connect(lambda v=view: self._on_tab_selection_changed_for_groups(v))
 
@@ -1635,8 +1636,15 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
                 for info in net.get("nodes", [])
                 if info["name"] not in self.graph_scene.nodes
                 and info["name"] not in hidden_in_subs
-                and not self.group_store.find_group_for_node(info["name"])
+                and (
+                    not self.group_store.find_group_for_node(info["name"])
+                    or self.group_store.find_group_for_node(info["name"]) == target_gid
+                )
             ]
+            # Also explicitly include any requested material owned by this group (or ungrouped) that isn't visible yet
+            for rn in req_nodes:
+                if rn not in self.graph_scene.nodes and rn not in hidden_in_subs and rn not in extra:
+                    extra.append(rn)
             if extra:
                 self.graph_scene.load_network(
                     req_nodes,
@@ -1651,10 +1659,17 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
                 self.graph_view.frame_all()
             if len(names) > 1:
                 self.graph_scene.clearSelection()
+                found_items = []
                 for n in names:
                     it = self.graph_scene.nodes.get(n)
                     if it is not None:
                         it.setSelected(True)
+                        found_items.append(it)
+                if found_items:
+                    if hasattr(self.graph_view, "frame_selected"):
+                        self.graph_view.frame_selected()
+                    else:
+                        self.graph_view.centerOn(found_items[0])
             else:
                 item = self.graph_scene.nodes.get(focus_mat)
                 if item is not None:
@@ -1684,6 +1699,13 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
                     g_label = ""
             if not g_label:
                 g_label = names[0]
+            # Avoid duplicate top-level Group names at Root so Auto-Links are never ambiguous
+            existing_root_names = {g.name for g in self.group_store.child_groups("")}
+            if g_label in existing_root_names:
+                suffix = 2
+                while f"{g_label}_{suffix}" in existing_root_names:
+                    suffix += 1
+                g_label = f"{g_label}_{suffix}"
             grp = self.group_store.create_group(name=g_label, parent_id="", node_names=list(names))
             self._save_groups_and_sync_panel()
             self._active_group_id = grp.id
@@ -1703,6 +1725,8 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         return False
 
     def graph_material(self, mat_name: str, new_tab: bool = False, full_downstream: bool = False) -> None:
+        self.graph_scene._multi_show_mode = False  # type: ignore[attr-defined]
+        self.graph_scene._single_focus_node = mat_name  # type: ignore[attr-defined]
         if self._ensure_group_for_graph_request([mat_name], full_downstream=full_downstream):
             return
         if new_tab:
@@ -1748,7 +1772,23 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         if len(names) == 1:
             self.graph_material(names[0], new_tab=new_tab, full_downstream=full_downstream)
             return
-        if self._ensure_group_for_graph_request(names, full_downstream=full_downstream):
+        # Multi-Show mode: show ALL selected materials & shared nodes as REAL nodes (no Ref cards, no Group mutation)
+        self.graph_scene._multi_show_mode = True  # type: ignore[attr-defined]
+        self.graph_scene._single_focus_node = ""  # type: ignore[attr-defined]
+        if self._active_group_id:
+            # Render directly in active view without mutating any Group's ownership
+            self._clear_solo_safe()
+            self.graph_scene.load_network(names, append=False, include_upstream=True, include_downstream=True, full_downstream=full_downstream)
+            self._render_group_overlays()
+            self.graph_scene.clearSelection()
+            for name in names:
+                item = self.graph_scene.nodes.get(name)
+                if item is not None:
+                    item.setSelected(True)
+            self.graph_view.frame_all()
+            self.set_status(
+                f"Multi-Show: {len(names)} material(s) as real nodes ({len(self.graph_scene.nodes)} nodes, no Refs — Group ownership unchanged)"
+            )
             return
         if new_tab:
             existing_idx = self._find_existing_tab_for_seeds(names)
@@ -2604,6 +2644,8 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         scene._virtual_wire_inplace_updater = lambda s=scene: self._update_virtual_wire_paths_in_place(s)  # type: ignore[attr-defined]
         scene._post_layout_callback = self._realign_group_items_after_layout  # type: ignore[attr-defined]
         def _hidden_in_child_subs() -> set[str]:
+            if getattr(scene, "_multi_show_mode", False):
+                return set()
             hid: set[str] = set()
             if self._active_group_id:
                 for cg in self.group_store.child_groups(self._active_group_id):
@@ -2612,6 +2654,8 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         scene._group_hidden_nodes_fn = _hidden_in_child_subs  # type: ignore[attr-defined]
 
         def _external_ref_nodes() -> set[str]:
+            if getattr(scene, "_multi_show_mode", False):
+                return set()
             ext: set[str] = set()
             if self._active_group_id:
                 cur_g = self.group_store.get(self._active_group_id)
@@ -2688,50 +2732,103 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         for cg in self.group_store.child_groups(self._active_group_id):
             child_desc.update(self.group_store.all_descendant_nodes(cg.id))
 
-        # 1. Discover cross-group incoming AND outgoing connections (Auto-Reference)
+        # In Multi-Show mode, all requested materials & shared nodes are displayed as REAL nodes (no Ref cards)
+        if getattr(scene, "_multi_show_mode", False):
+            return
+
+        # 1. Manual references explicitly added by user
+        manual_map = {r.target_node: r for r in cur_grp.references if maya_bridge._node_exists(r.target_node)}
+
+        # 1b. Single-Show 1-hop boundary Ref: when viewing a single focused material,
+        #     show ONLY the immediate shared node it connects to (e.g. blendMaterial),
+        #     never cascading into other layers or unrelated materials.
+        one_hop_targets: set[str] = set()
         ref_out_attrs: dict[str, list[str]] = {}
         ref_in_attrs: dict[str, list[str]] = {}
         ref_consumer_pos: dict[str, tuple[float, float]] = {}
-        auto_targets: set[str] = set()
-        try:
-            import maya.cmds as cmds
+        focus_node = str(getattr(scene, "_single_focus_node", "") or "")
+        if focus_node and focus_node in scene.nodes and maya_bridge._node_exists(focus_node):
+            focus_item = scene.nodes[focus_node]
+            try:
+                import maya.cmds as cmds
 
-            for local_n, local_item in scene.nodes.items():
-                if not maya_bridge._node_exists(local_n):
-                    continue
-                # Incoming to local node: external_node.src_a -> local_n.dst_a
-                in_pairs = cmds.listConnections(local_n, source=True, destination=False, plugs=True, connections=True) or []
-                for i in range(0, len(in_pairs), 2):
-                    src_n, src_a = in_pairs[i + 1].split(".", 1)
-                    if src_n in scene.nodes or src_n in child_desc or maya_bridge._should_ignore_node(src_n):
-                        continue
-                    owner_gid = self.group_store.find_group_for_node(src_n)
-                    if owner_gid and owner_gid != self._active_group_id:
-                        auto_targets.add(src_n)
-                        attrs = ref_out_attrs.setdefault(src_n, [])
-                        if src_a not in attrs:
-                            attrs.append(src_a)
-                        ref_consumer_pos.setdefault(src_n, (local_item.pos().x(), local_item.pos().y()))
-
-                # Outgoing from local node: local_n.src_a -> external_node.dst_a
-                out_pairs = cmds.listConnections(local_n, source=False, destination=True, plugs=True, connections=True) or []
+                out_pairs = cmds.listConnections(focus_node, source=False, destination=True, plugs=True, connections=True) or []
                 for i in range(0, len(out_pairs), 2):
                     dst_n, dst_a = out_pairs[i + 1].split(".", 1)
                     if dst_n in scene.nodes or dst_n in child_desc or maya_bridge._should_ignore_node(dst_n):
                         continue
                     owner_gid = self.group_store.find_group_for_node(dst_n)
                     if owner_gid and owner_gid != self._active_group_id:
-                        auto_targets.add(dst_n)
+                        one_hop_targets.add(dst_n)
                         attrs = ref_in_attrs.setdefault(dst_n, [])
                         if dst_a not in attrs:
                             attrs.append(dst_a)
-                        ref_consumer_pos.setdefault(dst_n, (local_item.pos().x() + 640.0, local_item.pos().y()))
+                        ref_consumer_pos.setdefault(dst_n, (focus_item.pos().x() + 640.0, focus_item.pos().y()))
+
+                in_pairs = cmds.listConnections(focus_node, source=True, destination=False, plugs=True, connections=True) or []
+                for i in range(0, len(in_pairs), 2):
+                    src_n, src_a = in_pairs[i + 1].split(".", 1)
+                    if src_n in scene.nodes or src_n in child_desc or maya_bridge._should_ignore_node(src_n):
+                        continue
+                    owner_gid = self.group_store.find_group_for_node(src_n)
+                    if owner_gid and owner_gid != self._active_group_id:
+                        one_hop_targets.add(src_n)
+                        attrs = ref_out_attrs.setdefault(src_n, [])
+                        if src_a not in attrs:
+                            attrs.append(src_a)
+                        ref_consumer_pos.setdefault(src_n, (focus_item.pos().x(), focus_item.pos().y()))
+            except Exception:
+                pass
+
+        if not manual_map and not one_hop_targets:
+            return
+
+        # 2. Discover live incoming & outgoing plugs between local nodes and active Reference cards
+        allowed_refs = set(manual_map.keys()) | one_hop_targets
+        auto_targets: set[str] = set(one_hop_targets)
+        try:
+            import maya.cmds as cmds
+
+            for local_n, local_item in scene.nodes.items():
+                if not maya_bridge._node_exists(local_n):
+                    continue
+                in_pairs = cmds.listConnections(local_n, source=True, destination=False, plugs=True, connections=True) or []
+                for i in range(0, len(in_pairs), 2):
+                    src_n, src_a = in_pairs[i + 1].split(".", 1)
+                    if src_n not in allowed_refs or src_n in scene.nodes or src_n in child_desc:
+                        continue
+                    attrs = ref_out_attrs.setdefault(src_n, [])
+                    if src_a not in attrs:
+                        attrs.append(src_a)
+                    ref_consumer_pos.setdefault(src_n, (local_item.pos().x(), local_item.pos().y()))
+
+                out_pairs = cmds.listConnections(local_n, source=False, destination=True, plugs=True, connections=True) or []
+                for i in range(0, len(out_pairs), 2):
+                    dst_n, dst_a = out_pairs[i + 1].split(".", 1)
+                    if dst_n not in allowed_refs or dst_n in scene.nodes or dst_n in child_desc:
+                        continue
+                    attrs = ref_in_attrs.setdefault(dst_n, [])
+                    if dst_a not in attrs:
+                        attrs.append(dst_a)
+                    ref_consumer_pos.setdefault(dst_n, (local_item.pos().x() + 640.0, local_item.pos().y()))
         except Exception:
             pass
 
-        # 2. Merge with manual references explicitly added by user
-        manual_map = {r.target_node: r for r in cur_grp.references if maya_bridge._node_exists(r.target_node)}
-        all_targets = list(dict.fromkeys(list(manual_map.keys()) + sorted(auto_targets)))
+        all_targets = list(dict.fromkeys(list(manual_map.keys()) + sorted(one_hop_targets)))
+        # Pre-compute vertical stacking slots so multiple Auto-Links feeding the same node never overlap
+        auto_anchor_groups: dict[tuple[int, int], list[str]] = {}
+        for t in all_targets:
+            if t in scene.nodes or t in manual_map:
+                continue
+            cx, cy = ref_consumer_pos.get(t, (0.0, 0.0))
+            key = (int(round(cx)), int(round(cy)))
+            auto_anchor_groups.setdefault(key, []).append(t)
+        auto_pos_map: dict[str, tuple[float, float]] = {}
+        for (ax, ay), group_targets in auto_anchor_groups.items():
+            step_y = 118.0
+            total_h = (len(group_targets) - 1) * step_y
+            for s_idx, t in enumerate(group_targets):
+                auto_pos_map[t] = (float(ax) - 320.0, float(ay) - total_h * 0.5 + s_idx * step_y)
         for idx, target_n in enumerate(all_targets):
             if target_n in scene.nodes:
                 continue
@@ -2790,8 +2887,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
                 pos_xy = (float(ref_obj.pos[0]), float(ref_obj.pos[1]))
                 is_auto = False
             else:
-                cx, cy = ref_consumer_pos.get(target_n, (0.0, idx * 120.0))
-                pos_xy = (cx - 320.0, cy)
+                pos_xy = auto_pos_map.get(target_n, (-320.0, idx * 118.0))
                 is_auto = True
 
             ritem = ReferenceNodeItem(
@@ -2949,6 +3045,38 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         if cur_item is None:
             return None
         return str(cur_item.data(QtCore.Qt.UserRole) or "")
+
+    def _pull_reference_into_active_group(self, target_node: str) -> None:
+        """Move a referenced/Auto-Linked Maya node from its old Group directly into the active Group."""
+        if not self._active_group_id or not target_node or not maya_bridge._node_exists(target_node):
+            return
+        cur_grp = self.group_store.get(self._active_group_id)
+        if cur_grp is None:
+            return
+        ritem = self.graph_scene.ref_items.get(target_node)
+        ref_pos = ritem.pos() if ritem is not None else None
+
+        self._push_group_undo()
+        owner_gid = self.group_store.find_group_for_node(target_node)
+        if owner_gid and owner_gid != self._active_group_id:
+            old_grp = self.group_store.get(owner_gid)
+            if old_grp is not None:
+                old_grp.node_names = [n for n in old_grp.node_names if n != target_node]
+                if not old_grp.node_names and not self.group_store.child_groups(old_grp.id):
+                    self.group_store.delete_group(old_grp.id)
+        if target_node not in cur_grp.node_names:
+            cur_grp.node_names.append(target_node)
+        self.group_store.remove_reference(self._active_group_id, target_node)
+        self._save_groups_and_sync_panel()
+
+        # Load the moved node directly into the active graph at the Reference card's position
+        self.graph_scene.load_exact_nodes(list(cur_grp.node_names))
+        if ref_pos is not None and target_node in self.graph_scene.nodes:
+            self.graph_scene.nodes[target_node].setPos(ref_pos)
+            self.graph_scene.persist_layout_to_maya()
+        self._refresh_group_bar()
+        self._render_group_overlays()
+        self.set_status(f"Moved '{target_node}' into Group '{cur_grp.name}'")
 
     def _add_reference_port_dialog(self, target_node: str, direction: str) -> None:
         """Let the user expose any Maya input or output attribute on a ReferenceNodeItem."""
@@ -3171,7 +3299,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
 
     def _sync_live_nodes_into_active_group(self) -> None:
         """Keep the active Group's node_names in sync with live Maya nodes on the canvas."""
-        if not self._active_group_id:
+        if not self._active_group_id or getattr(self.graph_scene, "_multi_show_mode", False):
             return
         cur = self.group_store.get(self._active_group_id)
         if cur is None:
@@ -3214,6 +3342,8 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
 
     def _go_root(self) -> None:
         self._sync_live_nodes_into_active_group()
+        self.graph_scene._multi_show_mode = False  # type: ignore[attr-defined]
+        self.graph_scene._single_focus_node = ""  # type: ignore[attr-defined]
         self._save_groups_and_sync_panel()
         self._active_group_id = ""
         self.graph_scene._current_seeds.clear()
@@ -3241,6 +3371,8 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         if self._active_group_id and self._active_group_id != gid:
             self._sync_live_nodes_into_active_group()
             self._save_groups_and_sync_panel()
+        self.graph_scene._multi_show_mode = False  # type: ignore[attr-defined]
+        self.graph_scene._single_focus_node = ""  # type: ignore[attr-defined]
         self._active_group_id = gid
         scene = self.graph_scene
         # Collect direct nodes + exclude nodes tucked inside nested child subgroups

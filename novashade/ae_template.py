@@ -135,6 +135,15 @@ CONDITIONAL_VISIBILITY: dict[str, dict[str, tuple[str, tuple[int, ...]]]] = {
         "layer7_overlay_mode": ("advanced_mode", (1,)),
         "layer7_color_premult": ("advanced_mode", (1,)),
     },
+    "StormColorLayer": {
+        "layer1_premultiplied": ("advancedOverlay", (1,)),
+        "layer2_premultiplied": ("advancedOverlay", (1,)),
+        "layer3_premultiplied": ("advancedOverlay", (1,)),
+        "layer4_premultiplied": ("advancedOverlay", (1,)),
+        "layer5_premultiplied": ("advancedOverlay", (1,)),
+        "layer6_premultiplied": ("advancedOverlay", (1,)),
+        "layer7_premultiplied": ("advancedOverlay", (1,)),
+    },
 }
 
 
@@ -404,6 +413,20 @@ def _split_mel_blocks(body: str) -> list[tuple[str, str]]:
         i = skip_ws(i)
         if i >= n:
             break
+
+        # Detect `for (...) { ... }` so AE templates using loops (e.g. StormColorLayer) unroll cleanly
+        if body.startswith("for", i) and (i + 3 < n and (body[i + 3].isspace() or body[i + 3] == "(")):
+            j = skip_ws(i + 3)
+            if j < n and body[j] == "(":
+                hdr_end = _find_matching(body, j + 1, "(", ")")
+                hdr_text = body[j + 1 : hdr_end].strip()
+                k = skip_ws(hdr_end + 1)
+                if k < n and body[k] == "{":
+                    loop_end = _find_matching(body, k + 1, "{", "}")
+                    loop_body = body[k + 1 : loop_end]
+                    items.append(("for", f"{hdr_text}\x00{loop_body}"))
+                    i = loop_end + 1
+                    continue
 
         # Detect `if (...) { ... } [else { ... }]`
         if body.startswith("if", i) and (i + 2 < n and (body[i + 2].isspace() or body[i + 2] == "(")):
@@ -804,11 +827,98 @@ def _parse_editor_template(stmt: str, state: _AEBuilderState, local_text: str) -
             state.add_control(c)
 
 
+def _unroll_mel_for_loop(header: str, loop_body: str) -> list[str]:
+    """Unroll simple MEL integer for-loops like `for ($i = 1; $i <= 7; $i++)`."""
+    m = re.match(
+        r"^(?:int\s+)?(\$[A-Za-z_]\w*)\s*=\s*(-?\d+)\s*;\s*"
+        r"\1\s*(<=|<|>=|>)\s*(-?\d+)\s*;\s*"
+        r"(?:\1\s*(\+\+|--|\+=\s*-?\d+|-=\s*-?\d+)|\+\+\1|--\1)$",
+        header.strip(),
+    )
+    if not m:
+        return []
+    var_name, start_s, op, end_s, step_s = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5) or ""
+    start_v, end_v = int(start_s), int(end_s)
+    if "++" in step_s or header.strip().endswith(f"++{var_name}"):
+        step = 1
+    elif "--" in step_s or header.strip().endswith(f"--{var_name}"):
+        step = -1
+    elif "+=" in step_s:
+        step = int(step_s.split("+=", 1)[1].strip())
+    elif "-=" in step_s:
+        step = -int(step_s.split("-=", 1)[1].strip())
+    else:
+        step = 1
+    if step == 0:
+        return []
+
+    values: list[int] = []
+    cur = start_v
+    while len(values) < 64:
+        ok = (
+            (cur <= end_v) if op == "<="
+            else (cur < end_v) if op == "<"
+            else (cur >= end_v) if op == ">="
+            else (cur > end_v)
+        )
+        if not ok:
+            break
+        values.append(cur)
+        cur += step
+
+    var_esc = re.escape(var_name)
+    out: list[str] = []
+    for val in values:
+        text = loop_body
+        # Resolve simple local `int $col = ($i == 1) ? 0 : 1;` declarations
+        local_vars: dict[str, str] = {var_name: str(val)}
+
+        def _repl_ternary(mt: re.Match[str]) -> str:
+            lv_name = mt.group(1)
+            cmp_op = mt.group(2)
+            cmp_rhs = int(mt.group(3))
+            t_val = mt.group(4).strip()
+            f_val = mt.group(5).strip()
+            cond_ok = (
+                (val == cmp_rhs) if cmp_op == "=="
+                else (val != cmp_rhs) if cmp_op == "!="
+                else (val <= cmp_rhs) if cmp_op == "<="
+                else (val < cmp_rhs) if cmp_op == "<"
+                else (val >= cmp_rhs) if cmp_op == ">="
+                else (val > cmp_rhs)
+            )
+            local_vars[lv_name] = t_val if cond_ok else f_val
+            return ""
+
+        text = re.sub(
+            rf"int\s+(\$[A-Za-z_]\w*)\s*=\s*\(\s*{var_esc}\s*(==|!=|<=|<|>=|>)\s*(-?\d+)\s*\)\s*\?\s*([^:;]+)\s*:\s*([^;]+)\s*;",
+            _repl_ternary,
+            text,
+        )
+        # Replace all local integer vars (longest names first)
+        for lv_name, lv_val in sorted(local_vars.items(), key=lambda kv: len(kv[0]), reverse=True):
+            text = re.sub(rf"{re.escape(lv_name)}(?![A-Za-z0-9_])", lv_val, text)
+        # Collapse simple quoted string + int concatenations: `"layer" + 1 + "_color"` -> `"layer1_color"`
+        prev = None
+        while prev != text:
+            prev = text
+            text = re.sub(r'"([^"]*)"\s*\+\s*(-?\d+)', lambda mm: f'"{mm.group(1)}{mm.group(2)}"', text)
+            text = re.sub(r'"([^"]*)"\s*\+\s*"([^"]*)"', lambda mm: f'"{mm.group(1)}{mm.group(2)}"', text)
+        out.append(text)
+    return out
+
+
 def _walk_proc_body(body: str, mel_text: str, state: _AEBuilderState, depth: int = 0) -> None:
     if depth > 6:
         return
 
     for kind, content in _split_mel_blocks(body):
+        if kind == "for":
+            hdr_text, loop_body = content.split("\x00", 1)
+            for iter_body in _unroll_mel_for_loop(hdr_text, loop_body):
+                _walk_proc_body(iter_body, mel_text, state, depth=depth + 1)
+            continue
+
         if kind == "if":
             cond, then_body, else_body = content.split("\x00", 2)
             if "isLegacyViewportEnabled" in cond:

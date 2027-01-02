@@ -73,6 +73,7 @@ class GraphScene(QtWidgets.QGraphicsScene):
     ref_remove_requested = QtCore.Signal(str)  # (target_node)
     ref_replace_requested = QtCore.Signal(str)  # (old_target_node)
     ref_add_port_requested = QtCore.Signal(str, str)  # (target_node, "in" | "out")
+    ref_pull_into_group_requested = QtCore.Signal(str)  # (target_node)
     ref_goto_source_requested = QtCore.Signal(str)  # (target_node)
 
     def __init__(self, catalog: NodeCatalog, history: NodeHistoryManager, parent=None) -> None:
@@ -4558,6 +4559,9 @@ class GraphView(QtWidgets.QGraphicsView):
             act_rep = QAction("Replace Reference Target...", menu)
             act_rep.triggered.connect(lambda _=False, _n=tn: self._scene.ref_replace_requested.emit(_n))
             menu.addAction(act_rep)
+            act_pull = QAction("Move Source Node into This Group", menu)
+            act_pull.triggered.connect(lambda _=False, _n=tn: self._scene.ref_pull_into_group_requested.emit(_n))
+            menu.addAction(act_pull)
             menu.addSeparator()
             act_add_in = QAction("Add Input Port...", menu)
             act_add_in.triggered.connect(lambda _=False, _n=tn: self._scene.ref_add_port_requested.emit(_n, "in"))

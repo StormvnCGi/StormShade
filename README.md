@@ -2,9 +2,24 @@
 
 A lightweight, high-FPS, standalone Hypershade replacement for **Autodesk Maya 2022–2026** (`PySide6` / `PySide2` + `OpenMaya 2.0`), built by **Stormvn** with **Redshift** as the default workflow — zero external dependencies, zero AEtemplate lag, and **1-click online auto-updates**.
 
-> **Version:** `v2.0.0` · **Compatibility:** Maya 2022–2026 (Windows) · **Renderers:** Redshift (default), StormRender, Arnold, V-Ray, OpenPBR, StandardSurface, Lambert/Blinn/Phong · **Guide:** [Tiếng Việt / English INSTALL_GUIDE.md](INSTALL_GUIDE.md)
+> **Version:** `v2.0.1` · **Compatibility:** Maya 2022–2026 (Windows) · **Renderers:** Redshift (default), StormRender, Arnold, V-Ray, OpenPBR, StandardSurface, Lambert/Blinn/Phong · **Guide:** [Tiếng Việt / English INSTALL_GUIDE.md](INSTALL_GUIDE.md)
 
 <img width="2214" height="1093" alt="StormShade Full Interface" src="https://github.com/user-attachments/assets/f76760ba-7ec7-458a-9dd1-d5c60ccbbbb5" />
+
+---
+
+## StormShade v2.0.1 — Bug Fix Release
+
+### What's Fixed
+- **`StormColorLayer` Inspector Layout:** Added MEL integer `for`-loop unrolling (`_unroll_mel_for_loop`) in `ae_template.py` so `Layer 1` – `Layer 7` render identically to Maya's Attribute Editor, plus `CONDITIONAL_VISIBILITY` rules tied to `Advanced Overlay Options`.
+- **Clean Reference / Link Behavior:** Stopped auto-spawning cluttered `Auto-Link` cards across unrelated Groups — manual `Reference / Link` cards appear only when explicitly added (with vertical stacking so multiple cards never overlap).
+- **`Move Source Node into This Group`:** Added right-click action on Reference cards to pull a stray node back into the active Group in 1 click (and auto-clean empty source Groups).
+- **No Duplicate Root Group Names:** Auto-created Groups at `Root` now append `_2`, `_3`, ... if the name already exists.
+- **`Multi-Show` & `Single-Show` 1-Hop Ref:**
+  - Selecting **multiple materials** (`Ctrl+Click` / `Shift+Click`) → **Show** renders all selected materials & shared nodes as **real nodes** (no Ref cards, no Group ownership mutation).
+  - Selecting a **single material** → **Show** displays only that material's network plus at most **1-hop** immediate cross-group `Ref` cards (e.g. `blendMaterial`), never cascading into other layers.
+
+**Full Changelog**: https://github.com/StormvnCGi/StormShade/compare/v2.0.0...v2.0.1
 
 ---
 
