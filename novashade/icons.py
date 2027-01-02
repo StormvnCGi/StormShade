@@ -116,6 +116,27 @@ def _draw_icon(p: QtGui.QPainter, name: str, color: QtGui.QColor) -> None:
         p.drawLine(QtCore.QPointF(7.4, 7.6), QtCore.QPointF(7.4, 12.8))
         p.drawLine(QtCore.QPointF(10.6, 7.6), QtCore.QPointF(10.6, 12.8))
 
+    elif name == "clean_groups":
+        # Folder outline + subtle '×' badge to represent deleting empty groups
+        folder = QtGui.QPainterPath(QtCore.QPointF(2.2, 5.2))
+        folder.lineTo(QtCore.QPointF(2.2, 4.0))
+        folder.cubicTo(QtCore.QPointF(2.2, 3.2), QtCore.QPointF(2.8, 2.8), QtCore.QPointF(3.6, 2.8))
+        folder.lineTo(QtCore.QPointF(6.8, 2.8))
+        folder.lineTo(QtCore.QPointF(8.3, 4.6))
+        folder.lineTo(QtCore.QPointF(14.4, 4.6))
+        folder.cubicTo(QtCore.QPointF(15.2, 4.6), QtCore.QPointF(15.8, 5.2), QtCore.QPointF(15.8, 6.0))
+        folder.lineTo(QtCore.QPointF(15.8, 13.8))
+        folder.cubicTo(QtCore.QPointF(15.8, 14.6), QtCore.QPointF(15.2, 15.2), QtCore.QPointF(14.4, 15.2))
+        folder.lineTo(QtCore.QPointF(3.6, 15.2))
+        folder.cubicTo(QtCore.QPointF(2.8, 15.2), QtCore.QPointF(2.2, 14.6), QtCore.QPointF(2.2, 13.8))
+        folder.closeSubpath()
+        p.setBrush(fill_soft)
+        p.drawPath(folder)
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.setPen(thin_pen)
+        p.drawLine(QtCore.QPointF(7.2, 8.2), QtCore.QPointF(10.8, 11.8))
+        p.drawLine(QtCore.QPointF(10.8, 8.2), QtCore.QPointF(7.2, 11.8))
+
     elif name in ("mode_1", "mode_2", "mode_3"):
         bar_pen = QtGui.QPen(color, 1.85, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap)
         p.setPen(bar_pen)

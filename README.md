@@ -2,9 +2,19 @@
 
 A lightweight, high-FPS, standalone Hypershade replacement for **Autodesk Maya 2022–2026** (`PySide6` / `PySide2` + `OpenMaya 2.0`), built by **Stormvn** with **Redshift** as the default workflow — zero external dependencies, zero AEtemplate lag, and **1-click online auto-updates**.
 
-> **Version:** `v2.0.1` · **Compatibility:** Maya 2022–2026 (Windows) · **Renderers:** Redshift (default), StormRender, Arnold, V-Ray, OpenPBR, StandardSurface, Lambert/Blinn/Phong · **Guide:** [Tiếng Việt / English INSTALL_GUIDE.md](INSTALL_GUIDE.md)
+> **Version:** `v2.0.2` · **Compatibility:** Maya 2022–2026 (Windows) · **Renderers:** Redshift (default), StormRender, Arnold, V-Ray, OpenPBR, StandardSurface, Lambert/Blinn/Phong · **Guide:** [Tiếng Việt / English INSTALL_GUIDE.md](INSTALL_GUIDE.md)
 
 <img width="2214" height="1093" alt="StormShade Full Interface" src="https://github.com/user-attachments/assets/f76760ba-7ec7-458a-9dd1-d5c60ccbbbb5" />
+
+---
+
+## StormShade v2.0.2 — Patch Release
+
+### What's Fixed
+- **Hide `groupId` / `groupParts` on Show:** Added `"groupId"` and `"groupParts"` to `IGNORED_NODE_TYPES` in `maya_bridge.py` so clicking **Show** no longer pulls internal Maya face-assignment nodes attached to `shadingEngine.groupNodes`.
+- **Delete Empty Groups Button:** Added a compact **Delete Empty Groups** button (`folder×` icon) next to Refresh in the **Scene Materials** panel (and in the right-click context menu of Groups / empty space). Recursively removes empty Groups/SubGroups with 0 existing scene nodes, syncs `GroupStore`, `MaterialPanel`, `GroupBreadcrumbBar`, and `Root` overlay, and supports Undo.
+
+**Full Changelog**: https://github.com/StormvnCGi/StormShade/compare/v2.0.1...v2.0.2
 
 ---
 

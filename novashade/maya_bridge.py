@@ -40,6 +40,8 @@ IGNORED_NODE_TYPES = {
     "displayLayer",
     "displayLayerManager",
     "objectSet",
+    "groupId",
+    "groupParts",
     "time",
     "renderGlobals",
     "renderGlobalsList",

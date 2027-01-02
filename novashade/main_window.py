@@ -1316,6 +1316,7 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
         self.material_panel.graph_selection_requested.connect(self.graph_from_selection)
         self.material_panel.group_changed.connect(self._on_mat_panel_groups_changed)
         self.material_panel.group_open_requested.connect(self._open_group)
+        self.material_panel.delete_empty_groups_requested.connect(self._delete_empty_groups)
         self.material_panel.subgroup_move_requested.connect(self._move_subgroup_to_group)
         self.material_panel.status_message.connect(self.set_status)
 
@@ -3640,6 +3641,47 @@ class NovaShadeWindow(QtWidgets.QMainWindow):
             if delete_maya_nodes
             else f"Ungrouped '{gname}' (nodes kept & moved up to parent)"
         )
+
+    def _delete_empty_groups(self) -> None:
+        empty_ids: list[str] = []
+        # Iteratively prune leaf groups with no existing Maya nodes (handles nested empty subgroups too)
+        removed_set: set[str] = set()
+        while True:
+            found_any = False
+            for gid, g in list(self.group_store.groups.items()):
+                if gid in removed_set:
+                    continue
+                live_children = [
+                    c for c in self.group_store.child_groups(gid) if c.id not in removed_set
+                ]
+                if live_children:
+                    continue
+                has_live_node = any(maya_bridge._node_exists(n) for n in g.node_names)
+                if not has_live_node:
+                    removed_set.add(gid)
+                    empty_ids.append(gid)
+                    found_any = True
+            if not found_any:
+                break
+
+        if not empty_ids:
+            self.set_status("No empty groups to delete")
+            return
+
+        self._push_group_undo()
+        for gid in empty_ids:
+            self.group_store.delete_group(gid, delete_subgroups=False)
+
+        self._save_groups_and_sync_panel()
+        if self._active_group_id in removed_set:
+            self._active_group_id = ""
+            self._go_root()
+        elif self._active_group_id:
+            self._open_group(self._active_group_id)
+        else:
+            self._refresh_group_bar()
+            self._render_group_overlays()
+        self.set_status(f"Deleted {len(empty_ids)} empty group(s)")
 
     def _expose_port_dialog(self, gid: str, kind: str) -> None:
         g = self.group_store.get(gid)

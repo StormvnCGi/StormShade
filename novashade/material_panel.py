@@ -14,7 +14,7 @@ from .qt_compat import (
     event_pos,
     exec_dialog,
 )
-from . import maya_bridge, theme
+from . import icons, maya_bridge, theme
 from .node_catalog import NodeCatalog
 
 
@@ -412,6 +412,7 @@ class MaterialPanel(QtWidgets.QWidget):
     graph_selection_requested = QtCore.Signal()
     group_changed = QtCore.Signal()
     group_open_requested = QtCore.Signal(str)
+    delete_empty_groups_requested = QtCore.Signal()
     subgroup_move_requested = QtCore.Signal(str, str)  # (subgroup_id, target_top_group_id)
     status_message = QtCore.Signal(str)
 
@@ -483,6 +484,14 @@ class MaterialPanel(QtWidgets.QWidget):
         self._refresh_btn.setToolTip("Refresh List")
         self._refresh_btn.clicked.connect(self.refresh)
         btn_row.addWidget(self._refresh_btn)
+
+        self._clean_groups_btn = QtWidgets.QPushButton()
+        self._clean_groups_btn.setIcon(icons.get_icon("clean_groups", 15))
+        self._clean_groups_btn.setIconSize(QtCore.QSize(15, 15))
+        self._clean_groups_btn.setFixedWidth(28)
+        self._clean_groups_btn.setToolTip("Delete Empty Groups (0 existing nodes)")
+        self._clean_groups_btn.clicked.connect(self.delete_empty_groups_requested.emit)
+        btn_row.addWidget(self._clean_groups_btn)
 
         layout.addLayout(btn_row)
 
@@ -1064,6 +1073,9 @@ class MaterialPanel(QtWidgets.QWidget):
                 act_col = QAction("Collapse All Groups", menu)
                 act_col.triggered.connect(lambda: self._set_all_groups_collapsed(True))
                 menu.addAction(act_col)
+                act_clean_empty = QAction("Delete Empty Groups", menu)
+                act_clean_empty.triggered.connect(self.delete_empty_groups_requested.emit)
+                menu.addAction(act_clean_empty)
             gpos = self._list.mapToGlobal(pos)
             if hasattr(menu, "exec"):
                 menu.exec(gpos)
@@ -1231,6 +1243,9 @@ class MaterialPanel(QtWidgets.QWidget):
                 act_col = QAction("Collapse All Groups", menu)
                 act_col.triggered.connect(lambda: self._set_all_groups_collapsed(True))
                 menu.addAction(act_col)
+                act_clean_empty = QAction("Delete Empty Groups", menu)
+                act_clean_empty.triggered.connect(self.delete_empty_groups_requested.emit)
+                menu.addAction(act_clean_empty)
             menu.addSeparator()
 
         if cat != "lights":
